@@ -168,6 +168,22 @@ pub fn editMountUnit(arena: std.mem.Allocator, old_unit: []const u8, description
     return runPrivileged(arena, &.{ "/usr/bin/sh", "-c", script });
 }
 
+pub fn startMountUnit(arena: std.mem.Allocator, unit: []const u8) !OpResult {
+    const script = try std.fmt.allocPrint(arena,
+        \\set -e
+        \\systemctl start '{s}'
+    , .{unit});
+    return runPrivileged(arena, &.{ "/usr/bin/sh", "-c", script });
+}
+
+pub fn stopMountUnit(arena: std.mem.Allocator, unit: []const u8) !OpResult {
+    const script = try std.fmt.allocPrint(arena,
+        \\set -e
+        \\systemctl stop '{s}'
+    , .{unit});
+    return runPrivileged(arena, &.{ "/usr/bin/sh", "-c", script });
+}
+
 pub fn deleteMountUnit(arena: std.mem.Allocator, unit: []const u8) !OpResult {
     const script = try std.fmt.allocPrint(arena,
         \\set -e

@@ -14,7 +14,7 @@ pub const MainWindow = struct {
         const window = gtk.ApplicationWindow.new(app);
         const win = ui.as(gtk.Window, window);
         win.setTitle(ui.z("Pori"));
-        win.setDefaultSize(1020, 800);
+        win.setDefaultSize(720, 820);
         win.setIconName(ui.z("pori"));
 
         self.* = .{

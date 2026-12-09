@@ -1,6 +1,7 @@
 const std = @import("std");
 const Pori = @import("Pori");
 const gtk = Pori.gtk;
+const gio = Pori.gio;
 const ui = @import("helpers/ui.zig");
 const env = @import("helpers/env.zig");
 const format = @import("helpers/format.zig");
@@ -23,14 +24,79 @@ pub const Reporter = struct {
 };
 
 pub fn mount(parent: *gtk.Window, dev: *const devices.Device, reporter: Reporter) void {
-    const flow = std.heap.page_allocator.create(MountFlow) catch return;
-    flow.* = .{ .parent = parent, .reporter = reporter, .dev = dev };
+    const alloc = std.heap.page_allocator;
+    const flow = alloc.create(MountFlow) catch return;
+    // The page refreshes (and frees its arena) while dialogs are open, so the
+    // flow needs its own copy of the device rather than a pointer into it.
+    const owned = dupDevice(alloc, dev) catch {
+        alloc.destroy(flow);
+        return;
+    };
+    flow.* = .{ .parent = parent, .reporter = reporter, .dev = owned };
 
-    if (std.ascii.eqlIgnoreCase(dev.fs_type, "ntfs")) {
+    if (std.ascii.eqlIgnoreCase(owned.fs_type, "ntfs")) {
         dialogs.showNtfsWarning(parent, &onNtfsAnswer, flow);
     } else {
         beginMount(flow);
     }
+}
+
+pub fn startMount(unit: *const units.MountUnit, reporter: Reporter) void {
+    const alloc = std.heap.page_allocator;
+    const unit_name = alloc.dupe(u8, unit.name) catch return;
+    const where = alloc.dupe(u8, unit.where) catch {
+        freeOwned(unit_name);
+        return;
+    };
+    submit(reporter, .{ .start = .{ .unit = unit_name, .where = where } });
+}
+
+pub fn unmount(parent: *gtk.Window, unit: *const units.MountUnit, reporter: Reporter) void {
+    const alloc = std.heap.page_allocator;
+    const flow = alloc.create(UnmountFlow) catch return;
+    flow.* = .{
+        .reporter = reporter,
+        .unit = alloc.dupe(u8, unit.name) catch unit.name,
+        .where = alloc.dupe(u8, unit.where) catch unit.where,
+    };
+
+    const what = if (flow.where.len > 0) flow.where else flow.unit;
+    dialogs.showConfirm(parent, .{
+        .title = "Unmount drive",
+        .body = ui.zFmt(
+            "The drive at {s} will be safely disconnected.\n\n" ++
+                "Your setup is kept, so you can mount it again at any time.",
+            .{what},
+        ),
+        .confirm_label = "Unmount",
+    }, &onUnmountAnswer, flow);
+}
+
+pub fn openFolder(parent: *gtk.Window, path: []const u8) void {
+    const file = gio.File.newForPath(ui.z(path));
+    defer file.unref();
+    const launcher = gtk.FileLauncher.new(file);
+    defer launcher.unref();
+    launcher.launch(parent, null, null, null);
+}
+
+fn dupDevice(alloc: std.mem.Allocator, d: *const devices.Device) !devices.Device {
+    var out = d.*;
+    inline for (.{ "name", "path", "dev", "fs_type", "fs_version", "label", "uuid", "parent", "table_type" }) |field| {
+        @field(out, field) = try alloc.dupe(u8, @field(d.*, field));
+    }
+    const mps = try alloc.alloc([]const u8, d.mount_points.len);
+    for (d.mount_points, 0..) |mp, i| mps[i] = try alloc.dupe(u8, mp);
+    out.mount_points = mps;
+    return out;
+}
+
+fn freeDevice(d: devices.Device) void {
+    inline for (.{ "name", "path", "dev", "fs_type", "fs_version", "label", "uuid", "parent", "table_type" }) |field| {
+        freeOwned(@field(d, field));
+    }
+    for (d.mount_points) |mp| freeOwned(mp);
+    if (d.mount_points.len > 0) std.heap.page_allocator.free(d.mount_points);
 }
 
 pub fn edit(parent: *gtk.Window, unit: *const units.MountUnit, reporter: Reporter) void {
@@ -51,19 +117,22 @@ pub fn edit(parent: *gtk.Window, unit: *const units.MountUnit, reporter: Reporte
     }, &onEditChosen, flow);
 }
 
-pub fn remove(parent: *gtk.Window, unit_name: []const u8, reporter: Reporter) void {
-    const flow = std.heap.page_allocator.create(RemoveFlow) catch return;
+pub fn remove(parent: *gtk.Window, unit: *const units.MountUnit, reporter: Reporter) void {
+    const alloc = std.heap.page_allocator;
+    const flow = alloc.create(RemoveFlow) catch return;
     flow.* = .{
         .reporter = reporter,
-        .unit_name = std.heap.page_allocator.dupe(u8, unit_name) catch unit_name,
+        .unit_name = alloc.dupe(u8, unit.name) catch unit.name,
     };
 
+    const what = if (unit.where.len > 0) unit.where else unit.name;
     dialogs.showConfirm(parent, .{
-        .title = "Remove mount unit",
+        .title = "Remove mount setup",
         .body = ui.zFmt(
-            "{s} will be stopped and deleted from /etc/systemd/system/.\n\n" ++
-                "The drive itself is not modified and can be mounted again at any time.",
-            .{unit_name},
+            "The saved setup for {s} will be deleted, and the drive unmounted if it is in use.\n\n" ++
+                "The drive itself is not modified — its files stay exactly as they are, " ++
+                "and you can set it up again at any time.",
+            .{what},
         ),
         .confirm_label = "Remove",
         .danger = true,
@@ -73,7 +142,13 @@ pub fn remove(parent: *gtk.Window, unit_name: []const u8, reporter: Reporter) vo
 const MountFlow = struct {
     parent: *gtk.Window,
     reporter: Reporter,
-    dev: *const devices.Device,
+    dev: devices.Device,
+};
+
+const UnmountFlow = struct {
+    reporter: Reporter,
+    unit: []const u8,
+    where: []const u8,
 };
 
 const EditFlow = struct {
@@ -90,6 +165,7 @@ const RemoveFlow = struct {
 fn onNtfsAnswer(ud: ?*anyopaque, proceed: bool) void {
     const flow: *MountFlow = @ptrCast(@alignCast(ud.?));
     if (!proceed) {
+        freeDevice(flow.dev);
         std.heap.page_allocator.destroy(flow);
         return;
     }
@@ -97,7 +173,7 @@ fn onNtfsAnswer(ud: ?*anyopaque, proceed: bool) void {
 }
 
 fn beginMount(flow: *MountFlow) void {
-    const d = flow.dev;
+    const d = &flow.dev;
     const home = env.get("HOME") orelse "/root";
 
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -115,21 +191,42 @@ fn beginMount(flow: *MountFlow) void {
 fn onMountChosen(ud: ?*anyopaque, choice: ?dialogs.MountChoice) void {
     const flow: *MountFlow = @ptrCast(@alignCast(ud.?));
     const c = choice orelse {
+        freeDevice(flow.dev);
         std.heap.page_allocator.destroy(flow);
         return;
     };
 
-    const alloc = std.heap.page_allocator;
-    const d = flow.dev;
+    const d = &flow.dev;
     const reporter = flow.reporter;
     const req = Request{ .create = .{
-        .device_name = alloc.dupe(u8, d.name) catch d.name,
-        .uuid = alloc.dupe(u8, d.uuid) catch d.uuid,
-        .fs_type = alloc.dupe(u8, d.fs_type) catch d.fs_type,
+        .device_name = d.name,
+        .uuid = d.uuid,
+        .fs_type = d.fs_type,
         .description = c.description,
         .mount_point = c.mount_point,
         .options = c.options,
     } };
+    // The request takes ownership of these three strings; freeDevice skips
+    // them once they are cleared and frees the rest of the copy.
+    d.name = "";
+    d.uuid = "";
+    d.fs_type = "";
+    freeDevice(flow.dev);
+    std.heap.page_allocator.destroy(flow);
+    submit(reporter, req);
+}
+
+fn onUnmountAnswer(ud: ?*anyopaque, proceed: bool) void {
+    const flow: *UnmountFlow = @ptrCast(@alignCast(ud.?));
+    if (!proceed) {
+        freeOwned(flow.unit);
+        freeOwned(flow.where);
+        std.heap.page_allocator.destroy(flow);
+        return;
+    }
+
+    const reporter = flow.reporter;
+    const req = Request{ .unmount = .{ .unit = flow.unit, .where = flow.where } };
     std.heap.page_allocator.destroy(flow);
     submit(reporter, req);
 }
@@ -186,10 +283,14 @@ const Edit = struct {
     options: []const u8,
 };
 
+const UnitRef = struct { unit: []const u8, where: []const u8 };
+
 const Request = union(enum) {
     create: Create,
     edit: Edit,
     remove: struct { unit: []const u8 },
+    start: UnitRef,
+    unmount: UnitRef,
 };
 
 const Op = struct {
@@ -230,6 +331,8 @@ fn runOp(op: *Op) void {
         .create => |c| privops.createMountUnit(alloc, c.description, c.uuid, c.mount_point, c.fs_type, c.options) catch failed,
         .edit => |e| privops.editMountUnit(alloc, e.old_unit, e.description, e.mount_point, e.fs_type, e.options) catch failed,
         .remove => |r| privops.deleteMountUnit(alloc, r.unit) catch failed,
+        .start => |s| privops.startMountUnit(alloc, s.unit) catch failed,
+        .unmount => |u| privops.stopMountUnit(alloc, u.unit) catch failed,
     };
 
     // finishOp runs on the UI thread after this arena is gone, so the result
@@ -255,7 +358,9 @@ fn finishOp(op: *Op) void {
     else switch (op.req) {
         .create => |c| .{ .ok = true, .cancelled = false, .message = ui.zFmt("Mounted {s} at {s}", .{ c.device_name, c.mount_point }) },
         .edit => |e| .{ .ok = true, .cancelled = false, .message = ui.zFmt("Saved {s}", .{e.mount_point}) },
-        .remove => |r| .{ .ok = true, .cancelled = false, .message = ui.zFmt("Removed {s}", .{r.unit}) },
+        .remove => |r| .{ .ok = true, .cancelled = false, .message = ui.zFmt("Removed the mount setup for {s}", .{r.unit}) },
+        .start => |s| .{ .ok = true, .cancelled = false, .message = ui.zFmt("Mounted at {s}", .{s.where}) },
+        .unmount => |u| .{ .ok = true, .cancelled = false, .message = ui.zFmt("Unmounted {s}", .{u.where}) },
     };
 
     op.reporter.setBusy(op.reporter.ud, false);
@@ -272,6 +377,8 @@ fn verb(req: Request) []const u8 {
         .create => "Mount",
         .edit => "Edit",
         .remove => "Remove",
+        .start => "Mount",
+        .unmount => "Unmount",
     };
 }
 
@@ -293,6 +400,10 @@ fn freeRequest(req: Request) void {
             freeOwned(e.options);
         },
         .remove => |r| freeOwned(r.unit),
+        .start, .unmount => |s| {
+            freeOwned(s.unit);
+            freeOwned(s.where);
+        },
     }
 }
 
@@ -328,6 +439,7 @@ pub const FormatTarget = struct {
     contents: []const u8,
     whole_disk: bool,
     extra_warning: []const u8 = "",
+    has_data: bool = true,
 };
 
 pub fn formatDevice(parent: *gtk.Window, target: FormatTarget, reporter: Reporter) void {
@@ -347,6 +459,7 @@ pub fn formatDevice(parent: *gtk.Window, target: FormatTarget, reporter: Reporte
         .contents = target.contents,
         .whole_disk = target.whole_disk,
         .extra_warning = target.extra_warning,
+        .has_data = target.has_data,
     }, filesystems(), &onFormatChosen, flow);
 }
 
@@ -357,6 +470,7 @@ pub const TableTarget = struct {
     size_text: []const u8,
     contents: []const u8,
     partition_count: usize,
+    empty: bool = false,
 };
 
 pub fn createPartitionTable(parent: *gtk.Window, target: TableTarget, reporter: Reporter) void {
@@ -374,7 +488,157 @@ pub fn createPartitionTable(parent: *gtk.Window, target: TableTarget, reporter: 
         .size_text = target.size_text,
         .partition_count = target.partition_count,
         .contents = target.contents,
+        .empty = target.empty,
     }, &onTableChosen, flow);
+}
+
+// Guided setup for an empty disk: create a partition table, then immediately
+// offer to create the first partition, so a new user goes from "blank disk"
+// to "ready to mount" without hunting for the next button.
+pub fn setupDisk(parent: *gtk.Window, target: TableTarget, reporter: Reporter) void {
+    const alloc = std.heap.page_allocator;
+    const flow = alloc.create(SetupFlow) catch return;
+    flow.* = .{
+        .parent = parent,
+        .reporter = reporter,
+        .disk_path = alloc.dupe(u8, target.path) catch target.path,
+        .disk_name = alloc.dupe(u8, target.name) catch target.name,
+    };
+
+    dialogs.showPartitionTable(parent, .{
+        .disk_title = target.title,
+        .disk_name = target.name,
+        .size_text = target.size_text,
+        .partition_count = target.partition_count,
+        .contents = target.contents,
+        .empty = target.empty,
+    }, &onSetupTableChosen, flow);
+}
+
+const SetupFlow = struct {
+    parent: *gtk.Window,
+    reporter: Reporter,
+    disk_path: []const u8,
+    disk_name: []const u8,
+};
+
+const SetupIntercept = struct {
+    orig: Reporter,
+    parent: *gtk.Window,
+    disk_name: []const u8,
+};
+
+fn onSetupTableChosen(ud: ?*anyopaque, table_type: ?[]const u8) void {
+    const flow: *SetupFlow = @ptrCast(@alignCast(ud.?));
+    const chosen = table_type orelse {
+        freeOwned(flow.disk_path);
+        freeOwned(flow.disk_name);
+        std.heap.page_allocator.destroy(flow);
+        return;
+    };
+
+    const alloc = std.heap.page_allocator;
+    const intercept = alloc.create(SetupIntercept) catch {
+        freeOwned(flow.disk_path);
+        freeOwned(flow.disk_name);
+        alloc.destroy(flow);
+        return;
+    };
+    intercept.* = .{
+        .orig = flow.reporter,
+        .parent = flow.parent,
+        .disk_name = flow.disk_name,
+    };
+    const req_name = alloc.dupe(u8, flow.disk_name) catch {
+        alloc.destroy(intercept);
+        freeOwned(flow.disk_path);
+        freeOwned(flow.disk_name);
+        alloc.destroy(flow);
+        return;
+    };
+    const path = flow.disk_path;
+    alloc.destroy(flow);
+
+    const wrapped = Reporter{ .setBusy = &setupSetBusy, .report = &setupReport, .ud = intercept };
+    submitBlock(wrapped, .{ .create_table = .{
+        .path = path,
+        .name = req_name,
+        .table_type = chosen,
+    } });
+}
+
+fn setupSetBusy(ud: ?*anyopaque, busy: bool) void {
+    const ctx: *SetupIntercept = @ptrCast(@alignCast(ud.?));
+    ctx.orig.setBusy(ctx.orig.ud, busy);
+}
+
+fn setupReport(ud: ?*anyopaque, outcome: Outcome) void {
+    const ctx: *SetupIntercept = @ptrCast(@alignCast(ud.?));
+    const orig = ctx.orig;
+    const parent = ctx.parent;
+    const disk_name = ctx.disk_name;
+    std.heap.page_allocator.destroy(ctx);
+
+    if (!outcome.ok) {
+        orig.report(orig.ud, outcome);
+        freeOwned(disk_name);
+        return;
+    }
+    continueSetup(parent, disk_name, orig);
+}
+
+fn continueSetup(parent: *gtk.Window, disk_name: []const u8, reporter: Reporter) void {
+    defer freeOwned(disk_name);
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const snap = devices.snapshot(alloc) catch {
+        reporter.report(reporter.ud, .{
+            .ok = true,
+            .cancelled = false,
+            .message = "Partition table created. Press Refresh to see the new layout.",
+        });
+        return;
+    };
+    var disk: ?*const devices.Disk = null;
+    for (snap.disks) |*d| {
+        if (std.mem.eql(u8, d.name, disk_name)) disk = d;
+    }
+    const regions = if (disk) |d| blockops.freeRegions(alloc, d.*) catch &.{} else &.{};
+    if (disk == null or regions.len == 0) {
+        reporter.report(reporter.ud, .{
+            .ok = true,
+            .cancelled = false,
+            .message = "Partition table created. Press Refresh to see the new layout.",
+        });
+        return;
+    }
+
+    const choices = alloc.alloc(dialogs.RegionChoice, regions.len) catch return;
+    for (regions, 0..) |r, i| {
+        var size_buf: [16]u8 = undefined;
+        const size_text = ui.z(format.humanSize(&size_buf, r.size));
+        choices[i] = .{
+            .label = regionLabel(r, size_text),
+            .size_text = size_text,
+            .offset = r.offset,
+            .size = r.size,
+        };
+    }
+    createPartition(parent, .{
+        .disk_path = disk.?.path,
+        .disk_name = disk.?.name,
+        .disk_title = disk.?.title(),
+        .regions = choices,
+    }, reporter);
+}
+
+fn regionLabel(r: blockops.Region, size_text: []const u8) []const u8 {
+    if (r.before.len == 0 and r.after.len == 0) return ui.zFmt("{s} of free space", .{size_text});
+    if (r.before.len == 0) return ui.zFmt("{s} before {s}", .{ size_text, r.after });
+    if (r.after.len == 0) return ui.zFmt("{s} after {s}", .{ size_text, r.before });
+    return ui.zFmt("{s} between {s} and {s}", .{ size_text, r.before, r.after });
 }
 
 pub const PartitionTarget = struct {
