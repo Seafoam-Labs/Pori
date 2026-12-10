@@ -1,0 +1,14 @@
+.{
+    .name = .pori_tui,
+    .version = "0.1.0",
+    .fingerprint = 0xc0f44034d181f729,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .pori = .{ .path = "../Pori.Ui" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

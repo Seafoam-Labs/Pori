@@ -21,6 +21,13 @@ pub fn build(b: *std.Build) void {
     mod.addImport("gdk4", gobject.module("gdk4"));
     mod.addImport("pango1", gobject.module("pango1"));
 
+    const core = b.addModule("pori-core", .{
+        .root_source_file = b.path("src/core.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    core.addImport("Pori", mod);
+
     const exe = b.addExecutable(.{
         .name = "pori",
         .root_module = b.createModule(.{
