@@ -2,6 +2,9 @@ const std = @import("std");
 const Pori = @import("Pori");
 const gtk = Pori.gtk;
 const gdk = Pori.gdk;
+const gio = Pori.gio;
+const glib = Pori.glib;
+const gobject = Pori.gobject;
 const ui = @import("helpers/ui.zig");
 const format = @import("helpers/format.zig");
 const options = @import("helpers/options.zig");
@@ -89,12 +92,12 @@ pub fn showConfirm(parent: *gtk.Window, spec: Confirm, cb: *const fn (?*anyopaqu
 
 pub fn showNtfsWarning(parent: *gtk.Window, cb: *const fn (?*anyopaque, bool) void, ud: ?*anyopaque) void {
     showConfirm(parent, .{
-        .title = "⚠ NTFS Compatibility Warning",
-        .body = "Linux does not have full native support for NTFS. " ++
-            "While mounting is possible you may experience issues.\n\n" ++
-            "Especially if trying to mount an NTFS drive and play games off Steam " ++
-            "it is recommended to back up important data and reformat the drive to a format like ext4.",
-        .confirm_label = "Proceed Anyway",
+        .title = "Windows-formatted drive",
+        .body = "This drive uses NTFS, the Windows filesystem. Linux can read and write it, " ++
+            "but it is less reliable here than a Linux filesystem — especially for Steam game libraries.\n\n" ++
+            "If this drive will only be used with this computer, consider backing up its files " ++
+            "and formatting it as ext4 instead.",
+        .confirm_label = "Mount anyway",
         .danger = true,
     }, cb, ud);
 }
@@ -154,9 +157,46 @@ const OptionsCtx = struct {
     desc_entry: *gtk.Entry,
     extra_entry: *gtk.Entry,
     checks: []const CheckOpt,
+    browse_ctx: *BrowseCtx,
     cb: *const fn (?*anyopaque, ?MountChoice) void,
     ud: ?*anyopaque,
 };
+
+const BrowseCtx = struct {
+    window: *gtk.Window,
+    entry: *gtk.Entry,
+    dialog: ?*gtk.FileDialog,
+    taken: bool,
+};
+
+fn onBrowseClicked(btn: *gtk.Button, ctx: *BrowseCtx) callconv(.c) void {
+    _ = btn;
+    if (ctx.taken) return;
+    const dialog = gtk.FileDialog.new();
+    dialog.setTitle(ui.z("Choose a folder for this drive"));
+    dialog.setAcceptLabel(ui.z("Choose"));
+    dialog.setModal(1);
+    ctx.dialog = dialog;
+    ctx.taken = true;
+    dialog.ref();
+    dialog.selectFolder(ctx.window, null, &onBrowseDone, ctx);
+}
+
+fn onBrowseDone(_: ?*gobject.Object, res: *gio.AsyncResult, ud: ?*anyopaque) callconv(.c) void {
+    const ctx: *BrowseCtx = @ptrCast(@alignCast(ud.?));
+    const dialog = ctx.dialog.?;
+    var err: ?*glib.Error = null;
+    if (dialog.selectFolderFinish(res, &err)) |file| {
+        if (file.getPath()) |path| {
+            gtk.Editable.setText(ui.editable(ctx.entry), std.mem.sliceTo(path, 0));
+            glib.free(path);
+        }
+        file.unref();
+    }
+    if (err) |e| e.free();
+    dialog.unref();
+    std.heap.page_allocator.destroy(ctx);
+}
 
 pub fn showMountOptions(
     parent: *gtk.Window,
@@ -170,7 +210,7 @@ pub fn showMountOptions(
 
     const win = newDialog(
         parent,
-        if (mode == .create) "Mount Disk" else "Edit Mount",
+        if (mode == .create) "Mount Drive" else "Edit Mount",
         520,
         -1,
     );
@@ -189,22 +229,44 @@ pub fn showMountOptions(
         heading.setXalign(0);
         gtk.Box.append(content, ui.widget(heading));
 
-        const info = gtk.Box.new(.vertical, 4);
-        ui.cardField(info, "Device", d.name, false);
-        ui.cardField(info, "Type", d.fs_type, false);
-        ui.cardField(info, "UUID", d.uuid, false);
-        gtk.Box.append(content, ui.widget(info));
+        const intro = gtk.Label.new(ui.z(
+            "Pori will remember this drive and mount it automatically every time the computer starts.",
+        ));
+        ui.widget(intro).addCssClass(ui.z("dim-label"));
+        intro.setWrap(1);
+        intro.setXalign(0);
+        gtk.Box.append(content, ui.widget(intro));
     } else {
         const e = edit orelse unreachable;
-        const heading = gtk.Label.new(ui.zFmt("Edit {s}", .{e.unit_name}));
+        const heading = gtk.Label.new(ui.z("Edit mount"));
         ui.widget(heading).addCssClass(ui.z("title-4"));
         heading.setXalign(0);
         gtk.Box.append(content, ui.widget(heading));
+
+        const intro = gtk.Label.new(ui.zFmt(
+            "This drive is set up to mount at {s}. Changes are saved for future startups too.",
+            .{e.where},
+        ));
+        ui.widget(intro).addCssClass(ui.z("dim-label"));
+        intro.setWrap(1);
+        intro.setXalign(0);
+        gtk.Box.append(content, ui.widget(intro));
     }
 
     gtk.Box.append(content, ui.widget(gtk.Separator.new(.horizontal)));
 
-    appendFieldLabel(content, "Mount point");
+    appendFieldLabel(content, "Name (optional)");
+    const desc_entry = gtk.Entry.new();
+    ui.widget(desc_entry).setHexpand(1);
+    desc_entry.setPlaceholderText(ui.z("e.g. Games, Backups"));
+    if (mode == .edit) {
+        const e = edit orelse unreachable;
+        gtk.Editable.setText(ui.editable(desc_entry), ui.z(e.description));
+    }
+    gtk.Box.append(content, ui.widget(desc_entry));
+
+    appendFieldLabel(content, "Location");
+    const mount_row = gtk.Box.new(.horizontal, 6);
     const mount_entry = gtk.Entry.new();
     ui.widget(mount_entry).setHexpand(1);
     if (mode == .create) {
@@ -214,22 +276,28 @@ pub fn showMountOptions(
         const e = edit orelse unreachable;
         gtk.Editable.setText(ui.editable(mount_entry), ui.z(e.where));
     }
-    gtk.Box.append(content, ui.widget(mount_entry));
+    gtk.Box.append(mount_row, ui.widget(mount_entry));
 
-    appendFieldLabel(content, "Description (optional)");
-    const desc_entry = gtk.Entry.new();
-    ui.widget(desc_entry).setHexpand(1);
-    desc_entry.setPlaceholderText(ui.z("e.g. Games drive, Backup disk"));
-    if (mode == .edit) {
-        const e = edit orelse unreachable;
-        gtk.Editable.setText(ui.editable(desc_entry), ui.z(e.description));
-    }
-    gtk.Box.append(content, ui.widget(desc_entry));
+    const browse = gtk.Button.newWithLabel(ui.z("Browse…"));
+    ui.widget(browse).setTooltipText(ui.z("Pick the folder where this drive's files will appear"));
+    const browse_ctx = std.heap.page_allocator.create(BrowseCtx) catch return;
+    browse_ctx.* = .{ .window = win, .entry = mount_entry, .dialog = null, .taken = false };
+    _ = gtk.Button.signals.clicked.connect(browse, *BrowseCtx, &onBrowseClicked, browse_ctx, .{});
+    gtk.Box.append(mount_row, ui.widget(browse));
+    gtk.Box.append(content, ui.widget(mount_row));
+
+    const location_help = gtk.Label.new(ui.z("The folder where this drive's files will appear."));
+    ui.widget(location_help).addCssClass(ui.z("dim-label"));
+    location_help.setXalign(0);
+    location_help.setWrap(1);
+    gtk.Box.append(content, ui.widget(location_help));
 
     const recommended = options.optionsForFs(fs_type);
     var check_list: std.ArrayList(CheckOpt) = .empty;
+
+    const advanced_box = gtk.Box.new(.vertical, 6);
     if (recommended.len > 0) {
-        appendFieldLabel(content, "Recommended mount options");
+        appendFieldLabel(advanced_box, "Recommended options");
 
         const opts_box = gtk.Box.new(.vertical, 2);
         for (recommended) |opt| {
@@ -250,10 +318,10 @@ pub fn showMountOptions(
             gtk.Box.append(opts_box, ui.widget(check));
             check_list.append(std.heap.page_allocator, .{ .check = check, .option = resolved }) catch {};
         }
-        gtk.Box.append(content, ui.widget(opts_box));
+        gtk.Box.append(advanced_box, ui.widget(opts_box));
     }
 
-    appendFieldLabel(content, "Additional options (optional)");
+    appendFieldLabel(advanced_box, "Other options (optional)");
     const extra_entry = gtk.Entry.new();
     ui.widget(extra_entry).setHexpand(1);
     extra_entry.setPlaceholderText(ui.z("e.g. nofail"));
@@ -272,7 +340,11 @@ pub fn showMountOptions(
         }
         gtk.Editable.setText(ui.editable(extra_entry), ui.z(additional.items));
     }
-    gtk.Box.append(content, ui.widget(extra_entry));
+    gtk.Box.append(advanced_box, ui.widget(extra_entry));
+
+    const advanced = gtk.Expander.new(ui.z("Advanced options"));
+    advanced.setChild(ui.widget(advanced_box));
+    gtk.Box.append(content, ui.widget(advanced));
 
     const ctx = std.heap.page_allocator.create(OptionsCtx) catch return;
     ctx.* = .{
@@ -281,6 +353,7 @@ pub fn showMountOptions(
         .desc_entry = desc_entry,
         .extra_entry = extra_entry,
         .checks = check_list.items,
+        .browse_ctx = browse_ctx,
         .cb = cb,
         .ud = ud,
     };
@@ -305,8 +378,10 @@ pub fn showMountOptions(
     const scrolled = gtk.ScrolledWindow.new();
     ui.widget(scrolled).setHexpand(1);
     ui.widget(scrolled).setVexpand(1);
-    ui.widget(scrolled).setSizeRequest(-1, @min(360, cap));
     scrolled.setPolicy(.never, .automatic);
+    // Grow to the content's natural height so every field is visible; only
+    // scroll when the dialog would be taller than the space left on screen.
+    scrolled.setPropagateNaturalHeight(1);
     scrolled.setMaxContentHeight(cap);
     scrolled.setChild(ui.widget(content));
 
@@ -389,6 +464,7 @@ fn onOptionsConfirm(btn: *gtk.Button, ctx: *OptionsCtx) callconv(.c) void {
 fn closeOptions(ctx: *OptionsCtx, choice: ?MountChoice) void {
     const cb = ctx.cb;
     const ud = ctx.ud;
+    if (!ctx.browse_ctx.taken) std.heap.page_allocator.destroy(ctx.browse_ctx);
     std.heap.page_allocator.destroy(ctx);
     cb(ud, choice);
 }
@@ -405,6 +481,7 @@ fn destructiveShell(
     heading: []const u8,
     warning: []const u8,
     width: c_int,
+    warning_class: []const u8,
 ) Shell {
     const win = newDialog(parent, title, width, -1);
 
@@ -422,7 +499,7 @@ fn destructiveShell(
     gtk.Box.append(content, ui.widget(h));
 
     const w = gtk.Label.new(ui.z(warning));
-    ui.widget(w).addCssClass(ui.z("warning-text"));
+    ui.widget(w).addCssClass(ui.z(warning_class));
     w.setWrap(1);
     w.setXalign(0);
     gtk.Box.append(content, ui.widget(w));
@@ -439,8 +516,10 @@ fn destructiveShell(
     const scrolled = gtk.ScrolledWindow.new();
     ui.widget(scrolled).setHexpand(1);
     ui.widget(scrolled).setVexpand(1);
-    ui.widget(scrolled).setSizeRequest(-1, @min(360, cap));
     scrolled.setPolicy(.never, .automatic);
+    // Grow to the content's natural height so every field is visible; only
+    // scroll when the dialog would be taller than the space left on screen.
+    scrolled.setPropagateNaturalHeight(1);
     scrolled.setMaxContentHeight(cap);
     scrolled.setChild(ui.widget(content));
 
@@ -595,6 +674,7 @@ pub const FormatInfo = struct {
     contents: []const u8,
     whole_disk: bool,
     extra_warning: []const u8 = "",
+    has_data: bool = true,
 };
 
 pub const FormatChoice = struct {
@@ -609,7 +689,7 @@ const FormatCtx = struct {
     filesystems: []const []const u8,
     dropdown: *gtk.DropDown,
     label_entry: *gtk.Entry,
-    confirm: ConfirmByName,
+    confirm: ?ConfirmByName,
     erase_check: ?*gtk.CheckButton,
     cb: *const fn (?*anyopaque, ?FormatChoice) void,
     ud: ?*anyopaque,
@@ -622,22 +702,28 @@ pub fn showFormat(
     cb: *const fn (?*anyopaque, ?FormatChoice) void,
     ud: ?*anyopaque,
 ) void {
-    const shell = destructiveShell(
-        parent,
-        ui.zFmt("Format {s}", .{info.name}),
-        ui.zFmt("Format {s}", .{info.name}),
+    const warning = if (info.has_data)
         ui.zFmt(
             "Everything on {s} ({s}) will be permanently destroyed.\n\n" ++
                 "This cannot be undone and the data cannot be recovered.{s}",
             .{ info.dev, info.size_text, extraWarningSuffix(info.extra_warning) },
-        ),
+        )
+    else
+        ui.z("This space is empty. Formatting prepares it to store files — nothing will be lost.");
+
+    const shell = destructiveShell(
+        parent,
+        ui.zFmt("Format {s}", .{info.name}),
+        ui.zFmt("Format {s}", .{info.name}),
+        warning,
         520,
+        if (info.has_data) "warning-text" else "dim-label",
     );
 
     const fields = gtk.Box.new(.vertical, 4);
     ui.cardField(fields, "Device", info.dev, true);
     ui.cardField(fields, "Size", info.size_text, false);
-    ui.cardField(fields, "Contents", info.contents, false);
+    if (info.has_data) ui.cardField(fields, "Contents", info.contents, false);
     gtk.Box.append(shell.content, ui.widget(fields));
 
     gtk.Box.append(shell.content, ui.widget(gtk.Separator.new(.horizontal)));
@@ -647,14 +733,23 @@ pub fn showFormat(
     ui.widget(dropdown).setHalign(.start);
     gtk.Box.append(shell.content, ui.widget(dropdown));
 
-    appendFieldLabel(shell.content, "Label (optional)");
+    const fs_help = gtk.Label.new(ui.z(
+        "ext4 is a good choice for a drive used only with Linux. " ++
+            "Pick NTFS or exFAT to share the drive with Windows.",
+    ));
+    ui.widget(fs_help).addCssClass(ui.z("dim-label"));
+    fs_help.setWrap(1);
+    fs_help.setXalign(0);
+    gtk.Box.append(shell.content, ui.widget(fs_help));
+
+    appendFieldLabel(shell.content, "Name (optional)");
     const label_entry = gtk.Entry.new();
     ui.widget(label_entry).setHexpand(1);
     label_entry.setPlaceholderText(ui.z("e.g. Games, Backup"));
     gtk.Box.append(shell.content, ui.widget(label_entry));
 
     var erase_check: ?*gtk.CheckButton = null;
-    if (info.whole_disk) {
+    if (info.whole_disk and info.has_data) {
         const check = gtk.CheckButton.newWithLabel(ui.z("Overwrite the whole disk first"));
         ui.widget(check).setHalign(.start);
         ui.widget(check).setTooltipText(ui.z("Slow: writes to every sector, and nothing is recoverable afterwards"));
@@ -662,7 +757,7 @@ pub fn showFormat(
         erase_check = check;
     }
 
-    const confirm = appendConfirmByName(shell.content, info.name);
+    const confirm: ?ConfirmByName = if (info.has_data) appendConfirmByName(shell.content, info.name) else null;
 
     const ctx = std.heap.page_allocator.create(FormatCtx) catch return;
     ctx.* = .{
@@ -680,14 +775,18 @@ pub fn showFormat(
     const cancel = gtk.Button.newWithLabel(ui.z("Cancel"));
     _ = gtk.Button.signals.clicked.connect(cancel, *FormatCtx, &onFormatCancel, ctx, .{});
     const proceed = gtk.Button.newWithLabel(ui.z("Format"));
-    ui.widget(proceed).addCssClass(ui.z("destructive-action"));
+    ui.widget(proceed).addCssClass(ui.z(if (info.has_data) "destructive-action" else "suggested-action"));
     _ = gtk.Button.signals.clicked.connect(proceed, *FormatCtx, &onFormatConfirm, ctx, .{});
     gtk.Box.append(shell.buttons, ui.widget(cancel));
     gtk.Box.append(shell.buttons, ui.widget(proceed));
 
     _ = gtk.Window.signals.close_request.connect(shell.win, *FormatCtx, &onFormatCloseRequest, ctx, .{});
     shell.win.present();
-    _ = ui.widget(confirm.entry).grabFocus();
+    if (confirm) |c| {
+        _ = ui.widget(c.entry).grabFocus();
+    } else {
+        _ = ui.widget(label_entry).grabFocus();
+    }
 }
 
 fn onFormatCancel(btn: *gtk.Button, ctx: *FormatCtx) callconv(.c) void {
@@ -705,9 +804,11 @@ fn onFormatCloseRequest(win: *gtk.Window, ctx: *FormatCtx) callconv(.c) c_int {
 
 fn onFormatConfirm(btn: *gtk.Button, ctx: *FormatCtx) callconv(.c) void {
     _ = btn;
-    if (!blockops.confirmMatches(entryText(ctx.confirm.entry), ctx.expected)) {
-        showError(ctx.confirm.error_label, ui.zFmt("Type {s} exactly. Nothing happens until you do.", .{ctx.expected}));
-        return;
+    if (ctx.confirm) |confirm| {
+        if (!blockops.confirmMatches(entryText(confirm.entry), ctx.expected)) {
+            showError(confirm.error_label, ui.zFmt("Type {s} exactly. Nothing happens until you do.", .{ctx.expected}));
+            return;
+        }
     }
 
     const alloc = std.heap.page_allocator;
@@ -774,9 +875,10 @@ pub fn showNewPartition(
         parent,
         ui.zFmt("New partition on {s}", .{info.disk_name}),
         ui.zFmt("New partition on {s}", .{info.disk_title}),
-        "The new partition goes into whichever gap you pick below. " ++
+        "The new partition goes into the free space you pick below. " ++
             "The partitions already on the disk are left alone.",
         520,
+        "dim-label",
     );
 
     const owned = std.heap.page_allocator.dupe(RegionChoice, regions) catch regions;
@@ -795,7 +897,7 @@ pub fn showNewPartition(
     const scale = newScale(size_entry);
     setSpan(scale, size_entry, mibOf(chosen.size), mibOf(chosen.size), true);
 
-    appendFieldLabel(shell.content, "Where");
+    appendFieldLabel(shell.content, "Location");
     const where_box = gtk.Box.new(.vertical, 2);
     var group: ?*gtk.CheckButton = null;
     for (owned) |r| {
@@ -820,20 +922,31 @@ pub fn showNewPartition(
     help.setXalign(0);
     gtk.Box.append(shell.content, ui.widget(help));
 
-    appendFieldLabel(shell.content, "Partition name (optional)");
-    const name_entry = gtk.Entry.new();
-    ui.widget(name_entry).setHexpand(1);
-    gtk.Box.append(shell.content, ui.widget(name_entry));
-
     appendFieldLabel(shell.content, "Filesystem");
     const dropdown = fsDropdown(filesystems, "");
     ui.widget(dropdown).setHalign(.start);
     gtk.Box.append(shell.content, ui.widget(dropdown));
 
-    appendFieldLabel(shell.content, "Label (optional)");
+    const fs_help = gtk.Label.new(ui.z(
+        "ext4 is a good choice for a drive used only with Linux. " ++
+            "Pick NTFS or exFAT to share the drive with Windows.",
+    ));
+    ui.widget(fs_help).addCssClass(ui.z("dim-label"));
+    fs_help.setWrap(1);
+    fs_help.setXalign(0);
+    gtk.Box.append(shell.content, ui.widget(fs_help));
+
+    appendFieldLabel(shell.content, "Name (optional)");
     const label_entry = gtk.Entry.new();
     ui.widget(label_entry).setHexpand(1);
+    label_entry.setPlaceholderText(ui.z("Shown in the file manager, e.g. Games"));
     gtk.Box.append(shell.content, ui.widget(label_entry));
+
+    appendFieldLabel(shell.content, "Partition name (optional)");
+    const name_entry = gtk.Entry.new();
+    ui.widget(name_entry).setHexpand(1);
+    ui.widget(name_entry).setTooltipText(ui.z("Only shown by partitioning tools"));
+    gtk.Box.append(shell.content, ui.widget(name_entry));
 
     const error_label = appendError(shell.content);
 
@@ -962,6 +1075,7 @@ pub fn showResize(
             "Shrinking only goes as far as the filesystem has room to give up, " ++
             "and a resize interrupted part-way can leave the partition unusable.",
         520,
+        "warning-text",
     );
 
     const grow = blockops.canGrow(info.window);
@@ -1076,13 +1190,14 @@ pub const TableInfo = struct {
     size_text: []const u8,
     partition_count: usize,
     contents: []const u8,
+    empty: bool = false,
 };
 
 const TableCtx = struct {
     window: *gtk.Window,
     expected: [:0]const u8,
     gpt: *gtk.CheckButton,
-    confirm: ConfirmByName,
+    confirm: ?ConfirmByName,
     cb: *const fn (?*anyopaque, ?[]const u8) void,
     ud: ?*anyopaque,
 };
@@ -1093,16 +1208,26 @@ pub fn showPartitionTable(
     cb: *const fn (?*anyopaque, ?[]const u8) void,
     ud: ?*anyopaque,
 ) void {
-    const shell = destructiveShell(
-        parent,
-        ui.zFmt("Partition table on {s}", .{info.disk_name}),
-        ui.zFmt("Create a partition table on {s}", .{info.disk_name}),
+    const heading = if (info.empty)
+        ui.zFmt("Set up {s}", .{info.disk_title})
+    else
+        ui.zFmt("Create a partition table on {s}", .{info.disk_name});
+    const warning = if (info.empty)
+        ui.z("This disk is empty. Setting it up creates a partition table, which organizes the disk so you can add partitions.")
+    else
         ui.zFmt(
             "The disk's current layout ({s}) will be discarded and everything on {s} " ++
                 "becomes unreachable.\n\nThis cannot be undone.",
             .{ info.contents, info.size_text },
-        ),
+        );
+
+    const shell = destructiveShell(
+        parent,
+        ui.zFmt("Partition table on {s}", .{info.disk_name}),
+        heading,
+        warning,
         520,
+        if (info.empty) "dim-label" else "warning-text",
     );
 
     const fields = gtk.Box.new(.vertical, 4);
@@ -1116,17 +1241,17 @@ pub fn showPartitionTable(
     gtk.Box.append(shell.content, ui.widget(gtk.Separator.new(.horizontal)));
     appendFieldLabel(shell.content, "Table type");
 
-    const gpt = gtk.CheckButton.newWithLabel(ui.z("GPT: modern, no size or count limits"));
+    const gpt = gtk.CheckButton.newWithLabel(ui.z("GPT (recommended): works with any modern computer"));
     gpt.setActive(1);
     ui.widget(gpt).setHalign(.start);
     gtk.Box.append(shell.content, ui.widget(gpt));
 
-    const mbr = gtk.CheckButton.newWithLabel(ui.z("MBR: for very old hardware and 32-bit systems"));
+    const mbr = gtk.CheckButton.newWithLabel(ui.z("MBR: only for very old hardware and 32-bit systems"));
     mbr.setGroup(gpt);
     ui.widget(mbr).setHalign(.start);
     gtk.Box.append(shell.content, ui.widget(mbr));
 
-    const confirm = appendConfirmByName(shell.content, info.disk_name);
+    const confirm: ?ConfirmByName = if (info.empty) null else appendConfirmByName(shell.content, info.disk_name);
 
     const ctx = std.heap.page_allocator.create(TableCtx) catch return;
     ctx.* = .{
@@ -1140,15 +1265,15 @@ pub fn showPartitionTable(
 
     const cancel = gtk.Button.newWithLabel(ui.z("Cancel"));
     _ = gtk.Button.signals.clicked.connect(cancel, *TableCtx, &onTableCancel, ctx, .{});
-    const proceed = gtk.Button.newWithLabel(ui.z("Create table"));
-    ui.widget(proceed).addCssClass(ui.z("destructive-action"));
+    const proceed = gtk.Button.newWithLabel(ui.z(if (info.empty) "Set up" else "Create table"));
+    ui.widget(proceed).addCssClass(ui.z(if (info.empty) "suggested-action" else "destructive-action"));
     _ = gtk.Button.signals.clicked.connect(proceed, *TableCtx, &onTableConfirm, ctx, .{});
     gtk.Box.append(shell.buttons, ui.widget(cancel));
     gtk.Box.append(shell.buttons, ui.widget(proceed));
 
     _ = gtk.Window.signals.close_request.connect(shell.win, *TableCtx, &onTableCloseRequest, ctx, .{});
     shell.win.present();
-    _ = ui.widget(confirm.entry).grabFocus();
+    if (confirm) |c| _ = ui.widget(c.entry).grabFocus();
 }
 
 fn onTableCancel(btn: *gtk.Button, ctx: *TableCtx) callconv(.c) void {
@@ -1166,9 +1291,11 @@ fn onTableCloseRequest(win: *gtk.Window, ctx: *TableCtx) callconv(.c) c_int {
 
 fn onTableConfirm(btn: *gtk.Button, ctx: *TableCtx) callconv(.c) void {
     _ = btn;
-    if (!blockops.confirmMatches(entryText(ctx.confirm.entry), ctx.expected)) {
-        showError(ctx.confirm.error_label, ui.zFmt("Type {s} exactly. Nothing happens until you do.", .{ctx.expected}));
-        return;
+    if (ctx.confirm) |confirm| {
+        if (!blockops.confirmMatches(entryText(confirm.entry), ctx.expected)) {
+            showError(confirm.error_label, ui.zFmt("Type {s} exactly. Nothing happens until you do.", .{ctx.expected}));
+            return;
+        }
     }
 
     const table_type: []const u8 = if (ctx.gpt.getActive() != 0) "gpt" else "dos";

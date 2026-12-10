@@ -10,6 +10,7 @@ Pori (short for Porifera) is a Systemd Mount Manager designed to make mounting d
 * **Systemd Integration**: Create and manage `.mount` units in `/etc/systemd/system/` instead of legacy `/etc/fstab`.
 * **Smart Defaults**: Automatically handles proper mount options for various file systems.
 * **Native GTK4 interface** written in Zig.
+* **Terminal interface** (`Pori.Tui`) with the same mount/format/partition tools, for headless machines and SSH sessions.
 
 ## Future Features
 * Mounting network devices
@@ -30,10 +31,11 @@ shelly build
 ### Build from Source
 
 **Requirements:**
-* Zig 0.16+
-* GTK4
+* Zig 0.17+
+* GTK4 (for the graphical interface)
+* GLib/GIO (for the terminal interface; no GTK needed)
 
-**Build:**
+**Graphical interface:**
 
 ```bash
 cd Pori.Ui
@@ -41,6 +43,17 @@ zig build -Doptimize=ReleaseSafe
 ```
 
 The binary will be available at `Pori.Ui/zig-out/bin/pori` (run with `zig build run` during development).
+
+**Terminal interface:**
+
+```bash
+cd Pori.Tui
+zig build -Doptimize=ReleaseSafe
+```
+
+The binary will be available at `Pori.Tui/zig-out/bin/pori-tui` (run with `zig build run` during development). It shares the drive/mount services with `Pori.Ui` through a path dependency, so build it from within the repository.
+
+Keys: `j`/`k` or arrows to move, `enter` for actions, `r` to refresh, `q` to quit. On a bare TTY/SSH session it registers `pkttyagent` for polkit authentication; in a desktop terminal the usual graphical polkit prompt is used.
 
 ## License
 

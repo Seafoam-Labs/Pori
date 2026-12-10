@@ -16,6 +16,7 @@ test {
     _ = @import("helpers/options.zig");
     _ = @import("helpers/format.zig");
     _ = @import("services/privops.zig");
+    _ = @import("services/ops.zig");
     _ = @import("services/units.zig");
     _ = @import("services/watch.zig");
     _ = @import("helpers/sysutil.zig");
