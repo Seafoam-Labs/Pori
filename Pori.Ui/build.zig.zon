@@ -4,6 +4,9 @@
     .fingerprint = 0x80a59e2b2f41aba3,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
+        .libpearl = .{
+            .path = "../../libpearl",
+        },
         .gobject = .{
             .url = "https://github.com/ghostty-org/zig-gobject/releases/download/0.11.0-zig-0.17.0-2026-10-02-38-1/ghostty-gobject-0.11.0-zig-0.17.0-2026-10-02-38-1.tar.zst",
             .hash = "gobject-0.3.2-Skun7LuIogBbEh-6WrLeEzMaRCnOMB3eOf__RaPYSMCZ",
