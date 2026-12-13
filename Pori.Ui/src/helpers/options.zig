@@ -3,6 +3,17 @@ const std = @import("std");
 pub const MountOption = struct {
     option: []const u8,
     description: []const u8,
+    default_on: DefaultOn = .always,
+
+    pub const DefaultOn = enum { always, hdd, ssd };
+
+    pub fn activeByDefault(self: MountOption, rotational: bool) bool {
+        return switch (self.default_on) {
+            .always => true,
+            .hdd => rotational,
+            .ssd => !rotational,
+        };
+    }
 };
 
 const fs_options: []const struct { fs: []const u8, options: []const MountOption } = &.{
@@ -12,10 +23,8 @@ const fs_options: []const struct { fs: []const u8, options: []const MountOption 
             .{ .option = "defaults", .description = "Use default mount options" },
             .{ .option = "compress=zstd:3", .description = "Reduces file sizes and increases lifespan of flash-based media" },
             .{ .option = "noatime", .description = "Improves performance and reduces writes to the drive" },
-            .{ .option = "autodefrag", .description = "Keeps data ordered closely on the platter (beneficial for HDDs)" },
-            .{ .option = "discard", .description = "Frees unused blocks on SSDs for better write performance" },
-            .{ .option = "noacl", .description = "Reduces metadata overhead by disabling extended permissions" },
-            .{ .option = "ssd_spread", .description = "Optimizes allocation for low-end SSDs" },
+            .{ .option = "autodefrag", .description = "Keeps data ordered closely on the platter (beneficial for HDDs; adds writes on SSDs)", .default_on = .hdd },
+            .{ .option = "nofail", .description = "The computer still boots if this drive is missing or fails to mount" },
             .{ .option = "nosuid", .description = "Security" },
             .{ .option = "nodev", .description = "Security" },
             .{ .option = "x-gvfs-show", .description = "Shows the mount in the file manager and sidebar" },
@@ -27,7 +36,8 @@ const fs_options: []const struct { fs: []const u8, options: []const MountOption 
             .{ .option = "defaults", .description = "Use default mount options" },
             .{ .option = "noatime", .description = "Improves performance and reduces writes to the drive" },
             .{ .option = "errors=remount-ro", .description = "Remounts the filesystem as read-only in case of errors" },
-            .{ .option = "discard", .description = "Frees unused blocks on SSDs for better write performance" },
+            .{ .option = "discard", .description = "Frees unused blocks on SSDs for better write performance (HDDs do not support TRIM)", .default_on = .ssd },
+            .{ .option = "nofail", .description = "The computer still boots if this drive is missing or fails to mount" },
             .{ .option = "nosuid", .description = "Security" },
             .{ .option = "nodev", .description = "Security" },
             .{ .option = "x-gvfs-show", .description = "Shows the mount in the file manager and sidebar" },
@@ -40,6 +50,7 @@ const fs_options: []const struct { fs: []const u8, options: []const MountOption 
             .{ .option = "uid=$UID", .description = "Mount with your user permissions" },
             .{ .option = "gid=$GID", .description = "Mount with your user group permissions" },
             .{ .option = "sync", .description = "Forces all write operations to be flushed immediately" },
+            .{ .option = "nofail", .description = "The computer still boots if this drive is missing or fails to mount" },
             .{ .option = "x-gvfs-show", .description = "Shows the mount in the file manager and sidebar" },
         },
     },
@@ -51,6 +62,7 @@ const fs_options: []const struct { fs: []const u8, options: []const MountOption 
             .{ .option = "uid=$UID", .description = "Mount with your user permissions" },
             .{ .option = "gid=$GID", .description = "Mount with your user group permissions" },
             .{ .option = "noatime", .description = "Improves performance and reduces writes to the drive" },
+            .{ .option = "nofail", .description = "The computer still boots if this drive is missing or fails to mount" },
             .{ .option = "nosuid", .description = "Security" },
             .{ .option = "nodev", .description = "Security" },
             .{ .option = "x-gvfs-show", .description = "Shows the mount in the file manager and sidebar" },
@@ -63,6 +75,7 @@ const fs_options: []const struct { fs: []const u8, options: []const MountOption 
             .{ .option = "windows_names", .description = "Only allow Windows-compliant file names" },
             .{ .option = "uid=$UID", .description = "Mount with your user permissions" },
             .{ .option = "gid=$GID", .description = "Mount with your user group permissions" },
+            .{ .option = "nofail", .description = "The computer still boots if this drive is missing or fails to mount" },
             .{ .option = "nosuid", .description = "Prevents execution of set-user/group-ID programs (security)" },
             .{ .option = "nodev", .description = "Prevents interpretation of block/character devices (security)" },
             .{ .option = "umask=022", .description = "Sets standard file/directory permissions (rw-r--r-- / rwxr-xr-x)" },
@@ -73,6 +86,7 @@ const fs_options: []const struct { fs: []const u8, options: []const MountOption 
         .fs = "zfs",
         .options = &.{
             .{ .option = "defaults", .description = "Use default mount options" },
+            .{ .option = "nofail", .description = "The computer still boots if this drive is missing or fails to mount" },
             .{ .option = "x-gvfs-show", .description = "Shows the mount in the file manager and sidebar" },
         },
     },
@@ -107,12 +121,48 @@ pub fn resolveOption(arena: std.mem.Allocator, option: []const u8) ![]const u8 {
     return buf.items;
 }
 
-test "btrfs has ten options" {
-    try std.testing.expectEqual(@as(usize, 10), optionsForFs("btrfs").len);
+test "btrfs has eight options" {
+    try std.testing.expectEqual(@as(usize, 8), optionsForFs("btrfs").len);
 }
 
 test "lookup is case insensitive" {
-    try std.testing.expectEqual(@as(usize, 7), optionsForFs("EXT4").len);
+    try std.testing.expectEqual(@as(usize, 8), optionsForFs("EXT4").len);
+}
+
+test "defaults follow the media: autodefrag for HDDs, discard for SSDs, nofail everywhere" {
+    const btrfs = optionsForFs("btrfs");
+    for (btrfs) |opt| {
+        if (std.mem.eql(u8, opt.option, "autodefrag")) {
+            try std.testing.expect(opt.activeByDefault(true));
+            try std.testing.expect(!opt.activeByDefault(false));
+        }
+        try std.testing.expect(!std.mem.eql(u8, opt.option, "ssd_spread"));
+        try std.testing.expect(!std.mem.eql(u8, opt.option, "noacl"));
+        try std.testing.expect(!std.mem.eql(u8, opt.option, "discard"));
+    }
+
+    const ext4 = optionsForFs("ext4");
+    var saw_discard = false;
+    for (ext4) |opt| {
+        if (std.mem.eql(u8, opt.option, "discard")) {
+            saw_discard = true;
+            try std.testing.expect(opt.activeByDefault(false));
+            try std.testing.expect(!opt.activeByDefault(true));
+        }
+    }
+    try std.testing.expect(saw_discard);
+
+    for (fs_options) |entry| {
+        var saw_nofail = false;
+        for (entry.options) |opt| {
+            if (std.mem.eql(u8, opt.option, "nofail")) {
+                saw_nofail = true;
+                try std.testing.expect(opt.activeByDefault(true));
+                try std.testing.expect(opt.activeByDefault(false));
+            }
+        }
+        try std.testing.expect(saw_nofail);
+    }
 }
 
 test "unknown filesystem has no options" {

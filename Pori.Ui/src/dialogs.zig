@@ -137,6 +137,7 @@ pub const DeviceInfo = struct {
     fs_type: []const u8,
     uuid: []const u8,
     default_mount_point: []const u8,
+    rotational: bool = false,
 };
 
 pub const EditInfo = struct {
@@ -313,7 +314,7 @@ pub fn showMountOptions(
             const active: c_int = if (mode == .edit)
                 @intFromBool(optionsContain((edit orelse unreachable).current_options, resolved))
             else
-                1;
+                @intFromBool(opt.activeByDefault((device orelse unreachable).rotational));
             check.setActive(active);
 
             gtk.Box.append(opts_box, ui.widget(check));
@@ -325,7 +326,7 @@ pub fn showMountOptions(
     appendFieldLabel(advanced_box, "Other options (optional)");
     const extra_entry = gtk.Entry.new();
     ui.widget(extra_entry).setHexpand(1);
-    extra_entry.setPlaceholderText(ui.z("e.g. nofail"));
+    extra_entry.setPlaceholderText(ui.z("e.g. commit=60"));
     if (mode == .edit) {
         const e = edit orelse unreachable;
         var additional: std.ArrayList(u8) = .empty;
