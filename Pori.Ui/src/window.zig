@@ -24,6 +24,7 @@ pub const MainWindow = struct {
 
         self.drives = try drives_page.DrivesPage.build(alloc, win);
         win.setChild(self.drives.widget());
+        ui.pearlApply(ui.widget(window));
 
         return self;
     }

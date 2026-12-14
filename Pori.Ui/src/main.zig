@@ -26,6 +26,7 @@ test {
 const app_id = "com.pori.app";
 
 var main_window: ?*window.MainWindow = null;
+var prefer_light = false;
 
 pub fn main() void {
     ensureSessionEnvironment();
@@ -58,9 +59,8 @@ fn onActivate(app: *gtk.Application, _: ?*anyopaque) callconv(.c) void {
 
     const display = gdk.Display.getDefault() orelse return;
 
-    const css = gtk.CssProvider.new();
-    css.loadFromString(@embedFile("style.css"));
-    gtk.StyleContext.addProviderForDisplay(display, ui.as(gtk.StyleProvider, css), 600);
+    ui.pearlInit(display);
+    ui.pearlSetLight(prefer_light);
 
     main_window = window.MainWindow.build(std.heap.page_allocator, app) catch return;
     if (main_window) |w| w.present();
@@ -113,5 +113,6 @@ fn applyGnomeDark() void {
     const settings = gio.Settings.newFull(schema, null, null);
     const scheme = std.mem.sliceTo(settings.getString(ui.z("color-scheme")), 0);
     const prefer_dark = std.ascii.eqlIgnoreCase(scheme, "prefer-dark");
+    prefer_light = !prefer_dark;
     env.set("GTK_APPLICATION_PREFER_DARK_THEME", if (prefer_dark) "1" else "0", true);
 }

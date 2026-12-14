@@ -9,6 +9,12 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const libpearl = b.dependency("libpearl", .{
+        .target = target,
+        .optimize = optimize,
+    });
+    const pearl_mod = libpearl.module("libpearl");
+
     const mod = b.addModule("Pori", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -39,6 +45,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    exe.root_module.addImport("pearl", pearl_mod);
     exe.root_module.link_libc = true;
     exe.root_module.linkSystemLibrary("gtk4", .{});
 
@@ -59,6 +66,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    mod_tests.root_module.addImport("pearl", pearl_mod);
     mod_tests.root_module.link_libc = true;
     mod_tests.root_module.linkSystemLibrary("gtk4", .{});
     const exe_tests = b.addTest(.{ .root_module = exe.root_module });

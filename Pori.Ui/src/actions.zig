@@ -194,6 +194,7 @@ fn beginMount(flow: *MountFlow) void {
         .fs_type = d.fs_type,
         .uuid = d.uuid,
         .default_mount_point = default_mp,
+        .rotational = d.rotational,
     }, null, &onMountChosen, flow);
     arena.deinit();
 }
