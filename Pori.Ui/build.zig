@@ -12,6 +12,7 @@ pub fn build(b: *std.Build) void {
     const libpearl = b.dependency("libpearl", .{
         .target = target,
         .optimize = optimize,
+        .@"system-core" = true,
     });
     const pearl_mod = libpearl.module("libpearl");
 
