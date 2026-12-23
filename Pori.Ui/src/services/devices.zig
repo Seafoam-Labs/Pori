@@ -23,6 +23,7 @@ pub const Device = struct {
     table_type: []const u8,
     partition_number: u32,
     partition_count: usize,
+    rotational: bool = false,
 
     pub fn mounted(self: Device) bool {
         return self.mount_points.len > 0;
@@ -68,6 +69,7 @@ pub const Disk = struct {
     size: u64,
     read_only: bool,
     table_type: []const u8,
+    rotational: bool = false,
 
     fs_type: []const u8,
     label: []const u8,
@@ -135,6 +137,7 @@ const Raw = struct {
     partition_size: u64 = 0,
     table_type: []const u8 = "",
     partition_count: usize = 0,
+    rotation_rate: u32 = 0,
 };
 
 fn parseObject(arena: std.mem.Allocator, obj_entry: *glib.Variant) Raw {
@@ -175,6 +178,7 @@ fn parseObject(arena: std.mem.Allocator, obj_entry: *glib.Variant) Raw {
             raw.model = dbus.dictString(arena, props, "Model") orelse "";
             raw.vendor = dbus.dictString(arena, props, "Vendor") orelse "";
             raw.serial = dbus.dictString(arena, props, "Serial") orelse "";
+            raw.rotation_rate = dbus.dictU32(props, "RotationRate");
         } else if (std.mem.eql(u8, iface_name, fs_iface)) {
             raw.has_filesystem = true;
             if (dbus.dictLookup(props, "MountPoints")) |mp_v| {
@@ -253,13 +257,19 @@ const DriveInfo = struct {
     model: []const u8,
     vendor: []const u8,
     serial: []const u8,
+    rotational: bool,
 };
 
 fn driveInfos(arena: std.mem.Allocator, raws: []const Raw) std.StringHashMap(DriveInfo) {
     var drives = std.StringHashMap(DriveInfo).init(arena);
     for (raws) |raw| {
         if (!raw.is_drive) continue;
-        drives.put(raw.path, .{ .model = raw.model, .vendor = raw.vendor, .serial = raw.serial }) catch {};
+        drives.put(raw.path, .{
+            .model = raw.model,
+            .vendor = raw.vendor,
+            .serial = raw.serial,
+            .rotational = raw.rotation_rate != 0,
+        }) catch {};
     }
     return drives;
 }
@@ -304,6 +314,7 @@ fn collectDisks(arena: std.mem.Allocator, raws: []const Raw) ![]const Disk {
             .size = raw.size,
             .read_only = raw.read_only,
             .table_type = raw.table_type,
+            .rotational = if (info) |d| d.rotational else false,
             .fs_type = raw.fs_type,
             .label = raw.label,
             .mount_points = raw.mount_points,
@@ -357,11 +368,18 @@ fn collectDevices(
                 device.table_type = info.table_type;
                 device.partition_number = raw.partition_number;
                 device.partition_count = info.partition_count;
+                for (disks) |disk| {
+                    if (std.mem.eql(u8, disk.name, info.name)) {
+                        device.rotational = disk.rotational;
+                        break;
+                    }
+                }
             }
         } else {
             for (disks) |disk| {
                 if (std.mem.eql(u8, disk.name, basename)) {
                     device.parent_size = disk.size;
+                    device.rotational = disk.rotational;
                     break;
                 }
             }

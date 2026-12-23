@@ -59,26 +59,34 @@ pub fn format(
     erase: bool,
     whole_disk: bool,
 ) Result {
-    var entries: std.ArrayList(*glib.Variant) = .empty;
-    entries.append(arena, dbus.optionEntry("erase", glib.Variant.newBoolean(@as(c_int, @intFromBool(erase))))) catch return failed("out of memory");
-    entries.append(arena, dbus.optionEntry("no-block", glib.Variant.newBoolean(0))) catch return failed("out of memory");
-    if (label.len > 0) {
-        const z = sysutil.dupeZ(arena, label) catch return failed("out of memory");
-        entries.append(arena, dbus.optionEntry("label", glib.Variant.newString(z))) catch return failed("out of memory");
-    }
-    if (whole_disk) {
-        entries.append(arena, dbus.optionEntry("update-partition-type", glib.Variant.newBoolean(1))) catch return failed("out of memory");
-    }
-
+    const options = formatOptions(arena, label, erase, whole_disk) orelse return failed("out of memory");
     const path_z = sysutil.dupeZ(arena, path) catch return failed("out of memory");
     const fs_z = sysutil.dupeZ(arena, fs_type) catch return failed("out of memory");
-    return call(arena, path_z, block_iface, "Format", tuple2(glib.Variant.newString(fs_z), dbus.optionsArray(entries.items)));
+    return call(arena, path_z, block_iface, "Format", tuple2(glib.Variant.newString(fs_z), options));
+}
+
+fn formatOptions(arena: std.mem.Allocator, label: []const u8, erase: bool, whole_disk: bool) ?*glib.Variant {
+    var entries: std.ArrayList(*glib.Variant) = .empty;
+    // udisks >= 2.9 expects erase as a string ("zero"/"quick"/"full"); a boolean is silently ignored.
+    if (erase) {
+        entries.append(arena, dbus.optionEntry("erase", glib.Variant.newString("zero"))) catch return null;
+    }
+    entries.append(arena, dbus.optionEntry("no-block", glib.Variant.newBoolean(0))) catch return null;
+    if (label.len > 0) {
+        const z = sysutil.dupeZ(arena, label) catch return null;
+        entries.append(arena, dbus.optionEntry("label", glib.Variant.newString(z))) catch return null;
+    }
+    if (whole_disk) {
+        entries.append(arena, dbus.optionEntry("update-partition-type", glib.Variant.newBoolean(1))) catch return null;
+    }
+    return dbus.optionsArray(entries.items);
 }
 
 pub fn createPartitionTable(arena: std.mem.Allocator, path: []const u8, table_type: []const u8) Result {
     const path_z = sysutil.dupeZ(arena, path) catch return failed("out of memory");
     const z = sysutil.dupeZ(arena, table_type) catch return failed("out of memory");
-    return call(arena, path_z, table_iface, "Create", tuple2(glib.Variant.newString(z), dbus.optionsArray(&.{})));
+    // A blank disk has no PartitionTable interface; Block.Format with "gpt"/"dos" writes a new table.
+    return call(arena, path_z, block_iface, "Format", tuple2(glib.Variant.newString(z), dbus.optionsArray(&.{})));
 }
 
 pub fn createPartition(
@@ -491,6 +499,22 @@ test "parseSize rejects nonsense and sizes that do not fit" {
     try std.testing.expectEqual(null, parseSize("2000M", limit));
     try std.testing.expectEqual(null, parseSize("150%", limit));
     try std.testing.expectEqual(null, parseSize("-5M", limit));
+}
+
+test "formatOptions sends erase as the string udisks expects, and omits it when off" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const opts = formatOptions(alloc, "Games", true, true).?;
+    try std.testing.expectEqualStrings("a{sv}", std.mem.sliceTo(opts.getTypeString(), 0));
+    try std.testing.expectEqualStrings("zero", dbus.dictString(alloc, opts, "erase").?);
+    try std.testing.expectEqualStrings("Games", dbus.dictString(alloc, opts, "label").?);
+    try std.testing.expect(dbus.dictBool(opts, "update-partition-type"));
+
+    const plain = formatOptions(alloc, "", false, false).?;
+    try std.testing.expectEqual(@as(?*glib.Variant, null), dbus.dictLookup(plain, "erase"));
+    try std.testing.expectEqual(@as(?*glib.Variant, null), dbus.dictLookup(plain, "label"));
 }
 
 test "confirmMatches ignores case and surrounding whitespace" {

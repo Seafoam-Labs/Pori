@@ -23,6 +23,7 @@ fn newDialog(parent: *gtk.Window, title: []const u8, width: c_int, height: c_int
     win.setResizable(1);
     win.setTitle(ui.z(title));
     win.setDefaultSize(width, height);
+    ui.pearlApply(ui.widget(win));
     return win;
 }
 
@@ -59,7 +60,7 @@ pub fn showConfirm(parent: *gtk.Window, spec: Confirm, cb: *const fn (?*anyopaqu
     b_w.setMarginEnd(20);
 
     const heading = gtk.Label.new(ui.z(spec.title));
-    ui.widget(heading).addCssClass(ui.z("title-4"));
+    ui.widget(heading).addCssClass(ui.z("pearl-card-title"));
     heading.setXalign(0);
     gtk.Box.append(box, ui.widget(heading));
 
@@ -78,7 +79,7 @@ pub fn showConfirm(parent: *gtk.Window, spec: Confirm, cb: *const fn (?*anyopaqu
     const cancel = gtk.Button.newWithLabel(ui.z("Cancel"));
     _ = gtk.Button.signals.clicked.connect(cancel, *ConfirmCtx, &onConfirmCancel, ctx, .{});
     const proceed = gtk.Button.newWithLabel(ui.z(spec.confirm_label));
-    if (spec.danger) ui.widget(proceed).addCssClass(ui.z("destructive-action"));
+    if (spec.danger) ui.widget(proceed).addCssClass(ui.z("pearl-destructive"));
     _ = gtk.Button.signals.clicked.connect(proceed, *ConfirmCtx, &onConfirmProceed, ctx, .{});
 
     gtk.Box.append(button_box, ui.widget(cancel));
@@ -136,6 +137,7 @@ pub const DeviceInfo = struct {
     fs_type: []const u8,
     uuid: []const u8,
     default_mount_point: []const u8,
+    rotational: bool = false,
 };
 
 pub const EditInfo = struct {
@@ -225,21 +227,21 @@ pub fn showMountOptions(
     if (mode == .create) {
         const d = device orelse unreachable;
         const heading = gtk.Label.new(ui.zFmt("Mount {s}", .{d.name}));
-        ui.widget(heading).addCssClass(ui.z("title-4"));
+        ui.widget(heading).addCssClass(ui.z("pearl-card-title"));
         heading.setXalign(0);
         gtk.Box.append(content, ui.widget(heading));
 
         const intro = gtk.Label.new(ui.z(
             "Pori will remember this drive and mount it automatically every time the computer starts.",
         ));
-        ui.widget(intro).addCssClass(ui.z("dim-label"));
+        ui.widget(intro).addCssClass(ui.z("pearl-secondary"));
         intro.setWrap(1);
         intro.setXalign(0);
         gtk.Box.append(content, ui.widget(intro));
     } else {
         const e = edit orelse unreachable;
         const heading = gtk.Label.new(ui.z("Edit mount"));
-        ui.widget(heading).addCssClass(ui.z("title-4"));
+        ui.widget(heading).addCssClass(ui.z("pearl-card-title"));
         heading.setXalign(0);
         gtk.Box.append(content, ui.widget(heading));
 
@@ -247,7 +249,7 @@ pub fn showMountOptions(
             "This drive is set up to mount at {s}. Changes are saved for future startups too.",
             .{e.where},
         ));
-        ui.widget(intro).addCssClass(ui.z("dim-label"));
+        ui.widget(intro).addCssClass(ui.z("pearl-secondary"));
         intro.setWrap(1);
         intro.setXalign(0);
         gtk.Box.append(content, ui.widget(intro));
@@ -287,7 +289,7 @@ pub fn showMountOptions(
     gtk.Box.append(content, ui.widget(mount_row));
 
     const location_help = gtk.Label.new(ui.z("The folder where this drive's files will appear."));
-    ui.widget(location_help).addCssClass(ui.z("dim-label"));
+    ui.widget(location_help).addCssClass(ui.z("pearl-secondary"));
     location_help.setXalign(0);
     location_help.setWrap(1);
     gtk.Box.append(content, ui.widget(location_help));
@@ -312,7 +314,7 @@ pub fn showMountOptions(
             const active: c_int = if (mode == .edit)
                 @intFromBool(optionsContain((edit orelse unreachable).current_options, resolved))
             else
-                1;
+                @intFromBool(opt.activeByDefault((device orelse unreachable).rotational));
             check.setActive(active);
 
             gtk.Box.append(opts_box, ui.widget(check));
@@ -324,7 +326,7 @@ pub fn showMountOptions(
     appendFieldLabel(advanced_box, "Other options (optional)");
     const extra_entry = gtk.Entry.new();
     ui.widget(extra_entry).setHexpand(1);
-    extra_entry.setPlaceholderText(ui.z("e.g. nofail"));
+    extra_entry.setPlaceholderText(ui.z("e.g. commit=60"));
     if (mode == .edit) {
         const e = edit orelse unreachable;
         var additional: std.ArrayList(u8) = .empty;
@@ -342,7 +344,7 @@ pub fn showMountOptions(
     }
     gtk.Box.append(advanced_box, ui.widget(extra_entry));
 
-    const advanced = gtk.Expander.new(ui.z("Advanced options"));
+    const advanced = ui.expander("Advanced options");
     advanced.setChild(ui.widget(advanced_box));
     gtk.Box.append(content, ui.widget(advanced));
 
@@ -368,7 +370,7 @@ pub fn showMountOptions(
     const cancel = gtk.Button.newWithLabel(ui.z("Cancel"));
     _ = gtk.Button.signals.clicked.connect(cancel, *OptionsCtx, &onOptionsCancel, ctx, .{});
     const confirm = gtk.Button.newWithLabel(ui.z(if (mode == .create) "Mount" else "Save"));
-    ui.widget(confirm).addCssClass(ui.z("suggested-action"));
+    ui.widget(confirm).addCssClass(ui.z("pearl-primary"));
     _ = gtk.Button.signals.clicked.connect(confirm, *OptionsCtx, &onOptionsConfirm, ctx, .{});
 
     gtk.Box.append(button_box, ui.widget(cancel));
@@ -398,7 +400,7 @@ pub fn showMountOptions(
 fn appendFieldLabel(box: *gtk.Box, text: []const u8) void {
     const label = gtk.Label.new(ui.z(text));
     label.setXalign(0);
-    ui.widget(label).addCssClass(ui.z("dim-label"));
+    ui.widget(label).addCssClass(ui.z("pearl-secondary"));
     gtk.Box.append(box, ui.widget(label));
 }
 
@@ -481,7 +483,7 @@ fn destructiveShell(
     heading: []const u8,
     warning: []const u8,
     width: c_int,
-    warning_class: []const u8,
+    danger: bool,
 ) Shell {
     const win = newDialog(parent, title, width, -1);
 
@@ -493,13 +495,14 @@ fn destructiveShell(
     c_w.setMarginEnd(20);
 
     const h = gtk.Label.new(ui.z(heading));
-    ui.widget(h).addCssClass(ui.z("title-4"));
+    ui.widget(h).addCssClass(ui.z("pearl-card-title"));
     h.setXalign(0);
     h.setWrap(1);
     gtk.Box.append(content, ui.widget(h));
 
     const w = gtk.Label.new(ui.z(warning));
-    ui.widget(w).addCssClass(ui.z(warning_class));
+    ui.widget(w).addCssClass(ui.z("pearl-state"));
+    ui.widget(w).addCssClass(ui.z(if (danger) "pearl-error" else "pearl-secondary"));
     w.setWrap(1);
     w.setXalign(0);
     gtk.Box.append(content, ui.widget(w));
@@ -546,9 +549,11 @@ fn appendConfirmByName(box: *gtk.Box, expected: []const u8) ConfirmByName {
     gtk.Box.append(box, ui.widget(entry));
 
     const error_label = gtk.Label.new(ui.z(""));
-    ui.widget(error_label).addCssClass(ui.z("error-label"));
+    ui.widget(error_label).addCssClass(ui.z("pearl-state"));
+    ui.widget(error_label).addCssClass(ui.z("pearl-error"));
     error_label.setXalign(0);
     error_label.setWrap(1);
+    ui.widget(error_label).setVisible(0);
     gtk.Box.append(box, ui.widget(error_label));
 
     return .{ .entry = entry, .error_label = error_label };
@@ -556,9 +561,11 @@ fn appendConfirmByName(box: *gtk.Box, expected: []const u8) ConfirmByName {
 
 fn appendError(box: *gtk.Box) *gtk.Label {
     const error_label = gtk.Label.new(ui.z(""));
-    ui.widget(error_label).addCssClass(ui.z("error-label"));
+    ui.widget(error_label).addCssClass(ui.z("pearl-state"));
+    ui.widget(error_label).addCssClass(ui.z("pearl-error"));
     error_label.setXalign(0);
     error_label.setWrap(1);
+    ui.widget(error_label).setVisible(0);
     gtk.Box.append(box, ui.widget(error_label));
     return error_label;
 }
@@ -717,7 +724,7 @@ pub fn showFormat(
         ui.zFmt("Format {s}", .{info.name}),
         warning,
         520,
-        if (info.has_data) "warning-text" else "dim-label",
+        info.has_data,
     );
 
     const fields = gtk.Box.new(.vertical, 4);
@@ -737,7 +744,7 @@ pub fn showFormat(
         "ext4 is a good choice for a drive used only with Linux. " ++
             "Pick NTFS or exFAT to share the drive with Windows.",
     ));
-    ui.widget(fs_help).addCssClass(ui.z("dim-label"));
+    ui.widget(fs_help).addCssClass(ui.z("pearl-secondary"));
     fs_help.setWrap(1);
     fs_help.setXalign(0);
     gtk.Box.append(shell.content, ui.widget(fs_help));
@@ -775,7 +782,7 @@ pub fn showFormat(
     const cancel = gtk.Button.newWithLabel(ui.z("Cancel"));
     _ = gtk.Button.signals.clicked.connect(cancel, *FormatCtx, &onFormatCancel, ctx, .{});
     const proceed = gtk.Button.newWithLabel(ui.z("Format"));
-    ui.widget(proceed).addCssClass(ui.z(if (info.has_data) "destructive-action" else "suggested-action"));
+    ui.widget(proceed).addCssClass(ui.z(if (info.has_data) "pearl-destructive" else "pearl-primary"));
     _ = gtk.Button.signals.clicked.connect(proceed, *FormatCtx, &onFormatConfirm, ctx, .{});
     gtk.Box.append(shell.buttons, ui.widget(cancel));
     gtk.Box.append(shell.buttons, ui.widget(proceed));
@@ -878,7 +885,7 @@ pub fn showNewPartition(
         "The new partition goes into the free space you pick below. " ++
             "The partitions already on the disk are left alone.",
         520,
-        "dim-label",
+        false,
     );
 
     const owned = std.heap.page_allocator.dupe(RegionChoice, regions) catch regions;
@@ -918,7 +925,7 @@ pub fn showNewPartition(
     gtk.Box.append(shell.content, ui.widget(scale));
 
     const help = gtk.Label.new(ui.z("Drag to the size you want, or type one, e.g. 500M, 20G, 50%"));
-    ui.widget(help).addCssClass(ui.z("dim-label"));
+    ui.widget(help).addCssClass(ui.z("pearl-secondary"));
     help.setXalign(0);
     gtk.Box.append(shell.content, ui.widget(help));
 
@@ -931,7 +938,7 @@ pub fn showNewPartition(
         "ext4 is a good choice for a drive used only with Linux. " ++
             "Pick NTFS or exFAT to share the drive with Windows.",
     ));
-    ui.widget(fs_help).addCssClass(ui.z("dim-label"));
+    ui.widget(fs_help).addCssClass(ui.z("pearl-secondary"));
     fs_help.setWrap(1);
     fs_help.setXalign(0);
     gtk.Box.append(shell.content, ui.widget(fs_help));
@@ -967,7 +974,7 @@ pub fn showNewPartition(
     const cancel = gtk.Button.newWithLabel(ui.z("Cancel"));
     _ = gtk.Button.signals.clicked.connect(cancel, *PartitionCtx, &onPartitionCancel, ctx, .{});
     const proceed = gtk.Button.newWithLabel(ui.z("Create partition"));
-    ui.widget(proceed).addCssClass(ui.z("suggested-action"));
+    ui.widget(proceed).addCssClass(ui.z("pearl-primary"));
     _ = gtk.Button.signals.clicked.connect(proceed, *PartitionCtx, &onPartitionConfirm, ctx, .{});
     gtk.Box.append(shell.buttons, ui.widget(cancel));
     gtk.Box.append(shell.buttons, ui.widget(proceed));
@@ -1075,7 +1082,7 @@ pub fn showResize(
             "Shrinking only goes as far as the filesystem has room to give up, " ++
             "and a resize interrupted part-way can leave the partition unusable.",
         520,
-        "warning-text",
+        true,
     );
 
     const grow = blockops.canGrow(info.window);
@@ -1106,7 +1113,12 @@ pub fn showResize(
         ui.z("There is no free space after this partition, so it can only be made smaller. " ++
             "Space in front of it is out of reach: a partition changes at its end only, and " ++
             "moving one means copying all of its data. Create a new partition in the gap instead."));
-    ui.widget(help).addCssClass(ui.z(if (grow) "dim-label" else "warning-text"));
+    if (grow) {
+        ui.widget(help).addCssClass(ui.z("pearl-secondary"));
+    } else {
+        ui.widget(help).addCssClass(ui.z("pearl-state"));
+        ui.widget(help).addCssClass(ui.z("pearl-error"));
+    }
     help.setXalign(0);
     help.setWrap(1);
     gtk.Box.append(shell.content, ui.widget(help));
@@ -1127,7 +1139,7 @@ pub fn showResize(
     const cancel = gtk.Button.newWithLabel(ui.z("Cancel"));
     _ = gtk.Button.signals.clicked.connect(cancel, *ResizeCtx, &onResizeCancel, ctx, .{});
     const proceed = gtk.Button.newWithLabel(ui.z("Resize"));
-    ui.widget(proceed).addCssClass(ui.z("destructive-action"));
+    ui.widget(proceed).addCssClass(ui.z("pearl-destructive"));
     _ = gtk.Button.signals.clicked.connect(proceed, *ResizeCtx, &onResizeConfirm, ctx, .{});
     gtk.Box.append(shell.buttons, ui.widget(cancel));
     gtk.Box.append(shell.buttons, ui.widget(proceed));
@@ -1227,7 +1239,7 @@ pub fn showPartitionTable(
         heading,
         warning,
         520,
-        if (info.empty) "dim-label" else "warning-text",
+        !info.empty,
     );
 
     const fields = gtk.Box.new(.vertical, 4);
@@ -1266,7 +1278,7 @@ pub fn showPartitionTable(
     const cancel = gtk.Button.newWithLabel(ui.z("Cancel"));
     _ = gtk.Button.signals.clicked.connect(cancel, *TableCtx, &onTableCancel, ctx, .{});
     const proceed = gtk.Button.newWithLabel(ui.z(if (info.empty) "Set up" else "Create table"));
-    ui.widget(proceed).addCssClass(ui.z(if (info.empty) "suggested-action" else "destructive-action"));
+    ui.widget(proceed).addCssClass(ui.z(if (info.empty) "pearl-primary" else "pearl-destructive"));
     _ = gtk.Button.signals.clicked.connect(proceed, *TableCtx, &onTableConfirm, ctx, .{});
     gtk.Box.append(shell.buttons, ui.widget(cancel));
     gtk.Box.append(shell.buttons, ui.widget(proceed));

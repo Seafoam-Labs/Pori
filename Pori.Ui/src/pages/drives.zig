@@ -10,6 +10,7 @@ const devices = @import("../services/devices.zig");
 const units = @import("../services/units.zig");
 const blockops = @import("../services/blockops.zig");
 const watch = @import("../services/watch.zig");
+const pearl = ui.pearl;
 
 // One card per physical disk. Each card lists its volumes with a plain-language
 // status and the one or two actions that make sense right now; everything
@@ -21,7 +22,7 @@ pub const DrivesPage = struct {
     content: *gtk.Box,
     refresh_btn: *gtk.Button,
     spinner: *gtk.Spinner,
-    banner: *gtk.Label,
+    banner: *gtk.Box,
 
     arena: std.heap.ArenaAllocator,
     disks: []const devices.Disk,
@@ -43,7 +44,7 @@ pub const DrivesPage = struct {
         h_w.setMarginTop(12);
         h_w.setMarginBottom(2);
 
-        const title = ui.headingLabel("Drives", "title-2");
+        const title = ui.headingLabel("Drives", "pearl-title");
         ui.widget(title).setHexpand(1);
         gtk.Box.append(header, ui.widget(title));
 
@@ -55,10 +56,7 @@ pub const DrivesPage = struct {
         gtk.Box.append(header, ui.widget(refresh_btn));
         gtk.Box.append(root, ui.widget(header));
 
-        const banner = gtk.Label.new(ui.z(""));
-        ui.widget(banner).addCssClass(ui.z("pori-banner"));
-        banner.setXalign(0);
-        banner.setWrap(1);
+        const banner = gtk.Box.new(.vertical, 0);
         const ban_w = ui.widget(banner);
         ban_w.setMarginStart(16);
         ban_w.setMarginEnd(16);
@@ -151,45 +149,32 @@ pub const DrivesPage = struct {
     }
 
     fn buildEmptyState(self: *DrivesPage) void {
-        const box = gtk.Box.new(.vertical, 8);
-        const b_w = ui.widget(box);
-        b_w.setHalign(.center);
-        b_w.setValign(.center);
-        b_w.setVexpand(1);
-
-        const icon = gtk.Image.newFromIconName(ui.z("drive-harddisk-symbolic"));
-        icon.setPixelSize(48);
-        ui.widget(icon).addCssClass(ui.z("dim-label"));
-        gtk.Box.append(box, ui.widget(icon));
-
-        const heading = ui.headingLabel("No drives found", "title-3");
-        ui.widget(heading).setHalign(.center);
-        gtk.Box.append(box, ui.widget(heading));
-
-        gtk.Box.append(box, ui.widget(ui.dimLabel("Connect a drive, then press Refresh.")));
-        gtk.Box.append(self.content, ui.widget(box));
+        const state = pearl.widgets.status(
+            .empty,
+            pearl.widgets.label(ui.z("No drives found"), "pearl-card-title"),
+            pearl.widgets.label(ui.z("Connect a drive, then press Refresh."), "pearl-secondary"),
+        );
+        const s_w = ui.widget(state);
+        s_w.setHalign(.center);
+        s_w.setValign(.center);
+        s_w.setVexpand(1);
+        gtk.Box.append(self.content, s_w);
     }
 
     fn buildDiskCard(self: *DrivesPage, disk_index: usize, covered: []bool) void {
         const disk = self.disks[disk_index];
 
         const card = ui.card();
-        const inner = gtk.Box.new(.vertical, 0);
-        const i_w = ui.widget(inner);
-        i_w.setMarginTop(14);
-        i_w.setMarginBottom(14);
-        i_w.setMarginStart(14);
-        i_w.setMarginEnd(14);
 
         const header = gtk.Box.new(.horizontal, 10);
         const icon = gtk.Image.newFromIconName(ui.z("drive-harddisk-symbolic"));
         ui.widget(icon).setValign(.center);
-        ui.widget(icon).addCssClass(ui.z("dim-label"));
+        ui.widget(icon).addCssClass(ui.z("pearl-secondary"));
         gtk.Box.append(header, ui.widget(icon));
 
         const titles = gtk.Box.new(.vertical, 2);
         ui.widget(titles).setHexpand(1);
-        gtk.Box.append(titles, ui.widget(ui.headingLabel(disk.title(), "heading")));
+        gtk.Box.append(titles, ui.widget(ui.headingLabel(disk.title(), "pearl-card-title")));
         var size_buf: [16]u8 = undefined;
         const sub = if (disk.read_only)
             ui.zFmt("{s} disk · read-only", .{format.humanSize(&size_buf, disk.size)})
@@ -197,57 +182,52 @@ pub const DrivesPage = struct {
             ui.zFmt("{s} disk", .{format.humanSize(&size_buf, disk.size)});
         gtk.Box.append(titles, ui.widget(ui.dimLabel(sub)));
         gtk.Box.append(header, ui.widget(titles));
-        gtk.Box.append(inner, ui.widget(header));
+        gtk.Box.append(card, ui.widget(header));
 
         var has_volume = false;
 
         if (self.wholeDiskDevice(disk)) |di| {
             covered[di] = true;
             has_volume = true;
-            self.appendSeparator(inner);
-            self.buildVolumeRow(inner, di);
+            self.appendSeparator(card);
+            self.buildVolumeRow(card, di);
         }
 
         for (self.list, 0..) |d, di| {
             if (!std.mem.eql(u8, d.parent, disk.name)) continue;
             covered[di] = true;
             has_volume = true;
-            self.appendSeparator(inner);
-            self.buildVolumeRow(inner, di);
+            self.appendSeparator(card);
+            self.buildVolumeRow(card, di);
         }
 
         const regions = self.diskRegions(disk);
 
         if (!disk.hasTable() and !has_volume and disk.fs_type.len == 0) {
-            self.appendSeparator(inner);
-            gtk.Box.append(inner, self.buildSetupRow(disk_index));
+            self.appendSeparator(card);
+            gtk.Box.append(card, self.buildSetupRow(disk_index));
         }
 
         if (disk.hasTable() and regions.len > 0 and !disk.read_only) {
-            self.appendSeparator(inner);
-            gtk.Box.append(inner, self.buildFreeSpaceRow(disk_index, regions));
+            self.appendSeparator(card);
+            gtk.Box.append(card, self.buildFreeSpaceRow(disk_index, regions));
         }
 
         const advanced = self.buildDiskAdvanced(disk_index);
         if (advanced) |adv| {
-            self.appendSeparator(inner);
+            self.appendSeparator(card);
             const exp = ui.expander("Formatting & tools");
             ui.widget(exp).setTooltipText(ui.z("Device details, saved mount setup, and format, resize, and delete tools"));
-            ui.widget(exp).setMarginTop(6);
             exp.setChild(adv);
-            gtk.Box.append(inner, ui.widget(exp));
+            gtk.Box.append(card, ui.widget(exp));
         }
 
-        gtk.Box.append(card, ui.widget(inner));
         gtk.Box.append(self.content, ui.widget(card));
     }
 
-    fn appendSeparator(self: *DrivesPage, inner: *gtk.Box) void {
+    fn appendSeparator(self: *DrivesPage, card: *gtk.Box) void {
         _ = self;
-        const sep = gtk.Separator.new(.horizontal);
-        ui.widget(sep).setMarginTop(10);
-        ui.widget(sep).setMarginBottom(2);
-        gtk.Box.append(inner, ui.widget(sep));
+        gtk.Box.append(card, ui.widget(gtk.Separator.new(.horizontal)));
     }
 
     fn buildVolumeRow(self: *DrivesPage, inner: *gtk.Box, di: usize) void {
@@ -255,15 +235,13 @@ pub const DrivesPage = struct {
         const unit = self.unitFor(d);
 
         const row = gtk.Box.new(.horizontal, 10);
-        const r_w = ui.widget(row);
-        r_w.setMarginTop(8);
-        r_w.setMarginBottom(8);
+        ui.widget(row).addCssClass(ui.z("pearl-row"));
 
         gtk.Box.append(row, ui.statusDot(d.mounted()));
 
         const info = gtk.Box.new(.vertical, 3);
         ui.widget(info).setHexpand(1);
-        gtk.Box.append(info, ui.widget(ui.headingLabel(volumeTitle(d), "heading")));
+        gtk.Box.append(info, ui.widget(ui.headingLabel(volumeTitle(d), "pearl-section-title")));
         gtk.Box.append(info, ui.widget(ui.dimLabel(volumeMeta(d, unit != null))));
 
         if (d.mounted()) {
@@ -290,7 +268,7 @@ pub const DrivesPage = struct {
         ui.widget(buttons).setValign(.center);
 
         if (d.mounted()) {
-            const open_btn = ui.button("Open", "suggested-action");
+            const open_btn = ui.button("Open", "pearl-primary");
             ui.widget(open_btn).setTooltipText(ui.z("Open this drive in the file manager"));
             self.connectDevice(open_btn, di, &onOpenClicked);
             gtk.Box.append(buttons, ui.widget(open_btn));
@@ -303,13 +281,13 @@ pub const DrivesPage = struct {
             }
         } else if (d.fs_type.len == 0) {
             if (!d.read_only) {
-                const format_btn = ui.button("Format", "suggested-action");
+                const format_btn = ui.button("Format", "pearl-primary");
                 ui.widget(format_btn).setTooltipText(ui.z("This space is empty; formatting prepares it to store files"));
                 self.connectDevice(format_btn, di, &onFormatClicked);
                 gtk.Box.append(buttons, ui.widget(format_btn));
             }
         } else {
-            const mount_btn = ui.button("Mount", "suggested-action");
+            const mount_btn = ui.button("Mount", "pearl-primary");
             if (unit != null) {
                 ui.widget(mount_btn).setTooltipText(ui.z("Mount this drive using your saved setup"));
                 self.connectDevice(mount_btn, di, &onStartClicked);
@@ -326,19 +304,17 @@ pub const DrivesPage = struct {
 
     fn buildSetupRow(self: *DrivesPage, disk_index: usize) *gtk.Widget {
         const row = gtk.Box.new(.horizontal, 10);
-        const r_w = ui.widget(row);
-        r_w.setMarginTop(8);
-        r_w.setMarginBottom(8);
+        ui.widget(row).addCssClass(ui.z("pearl-row"));
 
         const info = gtk.Box.new(.vertical, 3);
         ui.widget(info).setHexpand(1);
-        gtk.Box.append(info, ui.widget(ui.headingLabel("This disk is empty", "heading")));
+        gtk.Box.append(info, ui.widget(ui.headingLabel("This disk is empty", "pearl-section-title")));
         gtk.Box.append(info, ui.widget(ui.dimLabel("Set it up to start storing files on it.")));
         gtk.Box.append(row, ui.widget(info));
 
         const disk = self.disks[disk_index];
         if (!disk.read_only) {
-            const setup_btn = ui.button("Set up this disk", "suggested-action");
+            const setup_btn = ui.button("Set up this disk", "pearl-primary");
             ui.widget(setup_btn).setValign(.center);
             self.connectDisk(setup_btn, disk_index, &onSetupClicked);
             gtk.Box.append(row, ui.widget(setup_btn));
@@ -348,13 +324,11 @@ pub const DrivesPage = struct {
 
     fn buildFreeSpaceRow(self: *DrivesPage, disk_index: usize, regions: []const blockops.Region) *gtk.Widget {
         const row = gtk.Box.new(.horizontal, 10);
-        const r_w = ui.widget(row);
-        r_w.setMarginTop(8);
-        r_w.setMarginBottom(8);
+        ui.widget(row).addCssClass(ui.z("pearl-row"));
 
         const info = gtk.Box.new(.vertical, 3);
         ui.widget(info).setHexpand(1);
-        gtk.Box.append(info, ui.widget(ui.headingLabel("Free space", "heading")));
+        gtk.Box.append(info, ui.widget(ui.headingLabel("Free space", "pearl-section-title")));
         var free_buf: [16]u8 = undefined;
         const total = blockops.totalFree(regions);
         gtk.Box.append(info, ui.widget(ui.dimLabel(ui.zFmt(
@@ -363,7 +337,7 @@ pub const DrivesPage = struct {
         ))));
         gtk.Box.append(row, ui.widget(info));
 
-        const new_btn = ui.button("New partition", "suggested-action");
+        const new_btn = ui.button("New partition", "pearl-primary");
         ui.widget(new_btn).setValign(.center);
         self.connectDisk(new_btn, disk_index, &onNewPartitionClicked);
         gtk.Box.append(row, ui.widget(new_btn));
@@ -372,66 +346,48 @@ pub const DrivesPage = struct {
 
     fn buildOthersCard(self: *DrivesPage, indices: []const usize) void {
         const card = ui.card();
-        const inner = gtk.Box.new(.vertical, 0);
-        const i_w = ui.widget(inner);
-        i_w.setMarginTop(14);
-        i_w.setMarginBottom(14);
-        i_w.setMarginStart(14);
-        i_w.setMarginEnd(14);
 
-        gtk.Box.append(inner, ui.widget(ui.headingLabel("Other volumes", "heading")));
+        gtk.Box.append(card, ui.widget(ui.headingLabel("Other volumes", "pearl-card-title")));
         for (indices) |di| {
-            self.appendSeparator(inner);
-            self.buildVolumeRow(inner, di);
+            self.appendSeparator(card);
+            self.buildVolumeRow(card, di);
         }
 
         const advanced = gtk.Box.new(.vertical, 10);
-        ui.widget(advanced).setMarginTop(8);
         for (indices, 0..) |di, n| {
             if (n > 0) gtk.Box.append(advanced, ui.widget(gtk.Separator.new(.horizontal)));
             self.buildDeviceAdvanced(advanced, di);
         }
         const exp = ui.expander("Formatting & tools");
         ui.widget(exp).setTooltipText(ui.z("Device details, saved mount setup, and format, resize, and delete tools"));
-        ui.widget(exp).setMarginTop(6);
         exp.setChild(ui.widget(advanced));
-        gtk.Box.append(inner, ui.widget(exp));
+        gtk.Box.append(card, ui.widget(exp));
 
-        gtk.Box.append(card, ui.widget(inner));
         gtk.Box.append(self.content, ui.widget(card));
     }
 
     fn buildOfflineCard(self: *DrivesPage, indices: []const usize) void {
         const card = ui.card();
-        const inner = gtk.Box.new(.vertical, 0);
-        const i_w = ui.widget(inner);
-        i_w.setMarginTop(14);
-        i_w.setMarginBottom(14);
-        i_w.setMarginStart(14);
-        i_w.setMarginEnd(14);
 
-        gtk.Box.append(inner, ui.widget(ui.headingLabel("Not connected", "heading")));
+        gtk.Box.append(card, ui.widget(ui.headingLabel("Not connected", "pearl-card-title")));
         const intro = ui.dimLabel(
             "These drives were set up in Pori but aren't plugged in right now. " ++
                 "They mount automatically when reconnected.",
         );
-        ui.widget(intro).setMarginTop(2);
-        gtk.Box.append(inner, ui.widget(intro));
+        gtk.Box.append(card, ui.widget(intro));
 
         for (indices) |j| {
             const u = self.unit_list[j];
-            self.appendSeparator(inner);
+            self.appendSeparator(card);
 
             const row = gtk.Box.new(.horizontal, 10);
-            const r_w = ui.widget(row);
-            r_w.setMarginTop(8);
-            r_w.setMarginBottom(8);
+            ui.widget(row).addCssClass(ui.z("pearl-row"));
             gtk.Box.append(row, ui.statusDot(u.isActive()));
 
             const info = gtk.Box.new(.vertical, 3);
             ui.widget(info).setHexpand(1);
             const title = if (u.description.len > 0) u.description else if (u.where.len > 0) u.where else u.name;
-            gtk.Box.append(info, ui.widget(ui.headingLabel(title, "heading")));
+            gtk.Box.append(info, ui.widget(ui.headingLabel(title, "pearl-section-title")));
             const meta = if (u.where.len > 0)
                 ui.zFmt("Will mount at {s}", .{shortPath(u.where)})
             else
@@ -439,12 +395,12 @@ pub const DrivesPage = struct {
             gtk.Box.append(info, ui.widget(ui.dimLabel(meta)));
             gtk.Box.append(row, ui.widget(info));
 
-            const remove_btn = ui.button("Remove", "destructive-action");
+            const remove_btn = ui.button("Remove", "pearl-destructive");
             ui.widget(remove_btn).setValign(.center);
             ui.widget(remove_btn).setTooltipText(ui.z("Delete this saved setup; the drive's files are not touched"));
             self.connectUnit(remove_btn, j, &onRemoveUnitClicked);
             gtk.Box.append(row, ui.widget(remove_btn));
-            gtk.Box.append(inner, ui.widget(row));
+            gtk.Box.append(card, ui.widget(row));
         }
 
         const details = gtk.Box.new(.vertical, 8);
@@ -455,19 +411,15 @@ pub const DrivesPage = struct {
         }
         const exp = ui.expander("Technical details");
         ui.widget(exp).setTooltipText(ui.z("Systemd unit names, device paths, and mount options"));
-        ui.widget(exp).setMarginTop(6);
         exp.setChild(ui.widget(details));
-        gtk.Box.append(inner, ui.widget(exp));
+        gtk.Box.append(card, ui.widget(exp));
 
-        gtk.Box.append(card, ui.widget(inner));
         gtk.Box.append(self.content, ui.widget(card));
     }
 
     fn buildDiskAdvanced(self: *DrivesPage, disk_index: usize) ?*gtk.Widget {
         const disk = self.disks[disk_index];
         const box = gtk.Box.new(.vertical, 10);
-        const b_w = ui.widget(box);
-        b_w.setMarginTop(8);
 
         const disk_fields = gtk.Box.new(.vertical, 4);
         ui.cardField(disk_fields, "Device", disk.dev, true);
@@ -497,7 +449,7 @@ pub const DrivesPage = struct {
             const table_btn = ui.button("Create partition table", null);
             self.connectDisk(table_btn, disk_index, &onTableClicked);
             gtk.Box.append(tools, ui.widget(table_btn));
-            const format_btn = ui.button("Format whole disk", "destructive-action");
+            const format_btn = ui.button("Format whole disk", "pearl-destructive");
             self.connectDisk(format_btn, disk_index, &onFormatDiskClicked);
             gtk.Box.append(tools, ui.widget(format_btn));
             gtk.Box.append(box, ui.widget(tools));
@@ -533,7 +485,7 @@ pub const DrivesPage = struct {
             const edit_btn = ui.button("Edit mount setup", null);
             self.connectDevice(edit_btn, di, &onEditClicked);
             gtk.Box.append(manage, ui.widget(edit_btn));
-            const remove_btn = ui.button("Remove mount setup", "destructive-action");
+            const remove_btn = ui.button("Remove mount setup", "pearl-destructive");
             self.connectDevice(remove_btn, di, &onRemoveClicked);
             gtk.Box.append(manage, ui.widget(remove_btn));
             gtk.Box.append(box, ui.widget(manage));
@@ -548,7 +500,7 @@ pub const DrivesPage = struct {
 
         const tools = gtk.Box.new(.horizontal, 6);
 
-        const format_btn = ui.button("Format", "destructive-action");
+        const format_btn = ui.button("Format", "pearl-destructive");
         if (blocked_reason) |why| {
             ui.widget(format_btn).setSensitive(0);
             ui.widget(format_btn).setTooltipText(ui.z(why));
@@ -580,7 +532,7 @@ pub const DrivesPage = struct {
             }
             gtk.Box.append(tools, ui.widget(resize_btn));
 
-            const delete_btn = ui.button("Delete partition", "destructive-action");
+            const delete_btn = ui.button("Delete partition", "pearl-destructive");
             if (blocked_reason) |why| {
                 ui.widget(delete_btn).setSensitive(0);
                 ui.widget(delete_btn).setTooltipText(ui.z(why));
@@ -708,13 +660,17 @@ pub const DrivesPage = struct {
     fn onOutcome(ud: ?*anyopaque, outcome: actions.Outcome) void {
         const self: *DrivesPage = @ptrCast(@alignCast(ud.?));
         self.refresh();
-        const class: [:0]const u8 = if (outcome.ok)
-            ui.z("success-label")
-        else if (outcome.cancelled)
-            ui.z("dim-label")
-        else
-            ui.z("error-label");
-        ui.setStatus(self.banner, class, outcome.message);
+        ui.clearBox(self.banner);
+        if (outcome.cancelled) {
+            gtk.Box.append(self.banner, ui.widget(ui.dimLabel(outcome.message)));
+        } else {
+            const state = pearl.widgets.status(
+                if (outcome.ok) .empty else .failure,
+                pearl.widgets.label(ui.z(outcome.message), null),
+                pearl.widgets.label(ui.z(""), "pearl-secondary"),
+            );
+            gtk.Box.append(self.banner, ui.widget(state));
+        }
         ui.widget(self.banner).setVisible(1);
     }
 
