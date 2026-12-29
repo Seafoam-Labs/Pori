@@ -18,21 +18,23 @@ Pori (short for Porifera) is a Systemd Mount Manager designed to make mounting d
 
 ## Installation
 
-### Arch Linux
+### Devario
 
-We are avaliable in the CachyOS repos and AUR.
-
-A `PKGBUILD` is provided in the root of the repository. You can build and install it using:
+A split-package `PKGBUILD` (`pori` GUI + `pori-tui` terminal interface) is provided in `packaging/Devario/`. The GUI dynamically links the packaged `libpearl-1` core. Build and install it using:
 
 ```bash
+cd packaging/Devario
 shelly build
 ```
+
+Pori is also available in the CachyOS repos and AUR.
 
 ### Build from Source
 
 **Requirements:**
 * Zig 0.17+
 * GTK4 (for the graphical interface)
+* libpearl (for the graphical interface; sibling checkout at `../libpearl`, dynamically linked via the installed `libpearl-1` core)
 * GLib/GIO (for the terminal interface; no GTK needed)
 
 **Graphical interface:**

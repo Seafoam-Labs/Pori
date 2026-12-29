@@ -1,0 +1,82 @@
+# Devario: split source package for the Pori repository. One build produces
+# the independently installable GTK4 GUI (pori) and terminal UI (pori-tui).
+# The GUI dynamically links the packaged libpearl-1 core (-Dsystem-core is
+# wired in Pori.Ui/build.zig); the TUI stays GTK-free and links no libpearl.
+pkgbase=pori
+pkgname=('pori' 'pori-tui')
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Pori: Systemd Mount Manager'
+arch=('x86_64')
+url='https://github.com/Seafoam-Labs/Pori'
+license=('GPL-3.0-only')
+# libpearl's facade also links libpng/libarchive/libcurl via pkg-config.
+makedepends=('zig=0.17.1' 'pkgconf' 'libpearl>=0.1.1'
+             'gtk4' 'glib2' 'libpng' 'libarchive' 'curl')
+options=('!strip' '!debug')
+source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# The immutable release tag pins the source; no separate checksum.
+sha256sums=('SKIP')
+
+prepare() {
+    # libpearl is a packaged build dependency (installed by Shelly); the
+    # ../../libpearl path dep in Pori.Ui/build.zig.zon resolves to this symlink.
+    ln -sfn "${LIBPEARL_PREFIX:-/usr/share/zig/libpearl}" "$srcdir/libpearl"
+    cd "$srcdir/Pori-$pkgver/Pori.Ui"
+    # Warm the dependency cache while network access is expected; best-effort.
+    export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$srcdir/zig-cache}"
+    zig build --fetch=all || echo 'warning: Zig dependency warm-up failed; build will fetch' >&2
+}
+
+build() {
+    export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$srcdir/zig-cache}"
+    cd "$srcdir/Pori-$pkgver/Pori.Ui"
+    zig build --prefix "$srcdir/Pori-$pkgver/out-ui" \
+        -Dcpu=baseline -Doptimize=ReleaseSafe
+    cd "$srcdir/Pori-$pkgver/Pori.Tui"
+    zig build --prefix "$srcdir/Pori-$pkgver/out-tui" \
+        -Dcpu=baseline -Doptimize=ReleaseSafe
+}
+
+package_pori() {
+    pkgdesc='Pori: Systemd Mount Manager (GTK4 graphical interface)'
+    depends=('gtk4' 'glib2' 'hicolor-icon-theme' 'glibc' 'polkit' 'udisks2'
+             'libpearl>=0.1.1' 'libpng' 'libarchive' 'curl')
+
+    cd "$srcdir/Pori-$pkgver"
+    install -Dm755 out-ui/bin/pori "$pkgdir/usr/bin/pori"
+    install -Dm644 Pori.Ui/assets/pori.png \
+        "$pkgdir/usr/share/icons/hicolor/512x512/apps/pori.png"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+    cat <<'EOF' | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/com.pori.app.desktop"
+[Desktop Entry]
+Name=Pori
+Comment=Systemd Mount Manager
+Exec=/usr/bin/pori
+Icon=pori
+Type=Application
+Categories=System;Utility;
+Terminal=false
+EOF
+}
+
+package_pori-tui() {
+    pkgdesc='Pori: Systemd Mount Manager (terminal interface)'
+    depends=('glib2' 'glibc' 'polkit' 'udisks2')
+
+    cd "$srcdir/Pori-$pkgver"
+    install -Dm755 out-tui/bin/pori-tui "$pkgdir/usr/bin/pori-tui"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+    cat <<'EOF' | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/com.pori.tui.desktop"
+[Desktop Entry]
+Name=Pori (Terminal)
+Comment=Systemd Mount Manager (terminal interface)
+Exec=/usr/bin/pori-tui
+Icon=utilities-terminal
+Type=Application
+Categories=System;Utility;
+Terminal=true
+EOF
+}
