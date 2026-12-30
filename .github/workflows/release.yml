@@ -17,16 +17,40 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm
-          pacman -S --needed --noconfirm base-devel gtk4 glibc git curl pkgconf
+          pacman -S --needed --noconfirm base-devel gtk4 glibc git curl pkgconf libarchive libpng
 
       # Checkout only after git is installed in the container.
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-zig
 
+      # Pori.Ui's zon path dep is ../../libpearl and it dynamically links the
+      # installed libpearl-1 core, so CI needs both: the source tree one level
+      # above the workspace, and the shared library installed in /usr.
+      - uses: actions/checkout@v6
+        with:
+          repository: Seafoam-Labs/libpearl
+          ref: a9906b1fde700775b676d1cabab4e62fd2eeb358
+          path: libpearl
+
+      - name: Install libpearl
+        run: |
+          mv libpearl "$GITHUB_WORKSPACE/../libpearl"
+          (cd "$GITHUB_WORKSPACE/../libpearl" && zig build install \
+            --prefix /usr \
+            -Dcpu=baseline \
+            -Doptimize=ReleaseSafe)
+
       - name: Build Pori.Ui
         run: |
           (cd Pori.Ui && zig build --verbose \
             --prefix ../publish/build \
+            -Dcpu=baseline \
+            -Doptimize=ReleaseSafe)
+
+      - name: Build Pori.Tui
+        run: |
+          (cd Pori.Tui && zig build --verbose \
+            --prefix ../publish/build-tui \
             -Dcpu=baseline \
             -Doptimize=ReleaseSafe)
 
@@ -37,6 +61,7 @@ jobs:
         run: |
           mkdir -p publish/pori
           install -Dm755 publish/build/bin/pori publish/pori/pori
+          install -Dm755 publish/build-tui/bin/pori-tui publish/pori/pori-tui
           install -m644 Pori.Ui/assets/pori.png publish/pori/
           install -m644 LICENSE publish/pori/
 
